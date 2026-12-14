@@ -268,6 +268,14 @@ std::shared_ptr<WSNetCancelableCallback> ServerAPI::myIP(WSNetRequestFinishedCal
     return cancelableCallback;
 }
 
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::ipLookup(const std::string &ip, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::ipLookup(ip, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
 std::shared_ptr<WSNetCancelableCallback> ServerAPI::mobileBillingPlans(const std::string &authHash, const std::string &mobilePlanType, const std::string &promo, int version, WSNetRequestFinishedCallback callback)
 {
     auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
@@ -419,6 +427,22 @@ std::shared_ptr<WSNetCancelableCallback> ServerAPI::amneziawgUnblockParams(const
     return cancelableCallback;
 }
 
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::managedHydraProfile(const std::string &authHash, int datacenterId, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::managedHydraProfile(authHash, datacenterId, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::residentialData(const std::string &authHash, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::residentialData(authHash, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
 std::shared_ptr<WSNetCancelableCallback> ServerAPI::generateRandomUsername(WSNetRequestFinishedCallback callback)
 {
     auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
@@ -431,6 +455,90 @@ std::shared_ptr<WSNetCancelableCallback> ServerAPI::generateRandomPassword(WSNet
 {
     auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
     BaseRequest *request = serverapi_requests_factory::generateRandomPassword(cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::passkeyLoginOptions(WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::passkeyLoginOptions(cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::passkeyRegisterOptions(const std::string &username, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::passkeyRegisterOptions(username, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::loginWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                                                     const std::string &secureToken, const std::string &captchaSolution,
+                                                                     const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::loginWithPasskey(credentialJson, challengeId, Settings::instance().sessionTypeId(), secureToken, captchaSolution, captchaTrailX, captchaTrailY, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::signupWithPasskey(const std::string &credentialJson, const std::string &challengeId, const std::string &referringUsername,
+                                                                      const std::string &email, const std::string &voucherCode, const std::string &secureToken, const std::string &captchaSolution,
+                                                                      const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY, const std::string &attestationToken,
+                                                                      const std::string &installer, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::signupWithPasskey(credentialJson, challengeId, referringUsername, email, Settings::instance().sessionTypeId(), voucherCode, secureToken, captchaSolution, captchaTrailX, captchaTrailY, attestationToken, installer, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::passkeys(const std::string &authHash, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::passkeys(authHash, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::passkeyAddOptions(const std::string &authHash, const std::string &currentPassword, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::passkeyAddOptions(authHash, currentPassword, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::addPasskey(const std::string &authHash, const std::string &credentialJson, const std::string &challengeId,
+                                                               const std::string &name, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::addPasskey(authHash, credentialJson, challengeId, name, cancelableCallback);
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::deletePasskey(const std::string &authHash, const std::string &passkeyId, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::deletePasskey(authHash, passkeyId, cancelableCallback);
+    if (!request) {
+        // Not a passkey id, so there is no request to send. The callback is still owed, on the same thread as any other.
+        boost::asio::post(io_context_, [cancelableCallback] { cancelableCallback->call(ApiRetCode::kIncorrectJson, std::string()); });
+        return cancelableCallback;
+    }
+    boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> ServerAPI::passkeyReauth(const std::string &authHash, const std::string &credentialJson, const std::string &challengeId,
+                                                                  WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    BaseRequest *request = serverapi_requests_factory::passkeyReauth(authHash, credentialJson, challengeId, cancelableCallback);
     boost::asio::post(io_context_, [this, request] { impl_->executeRequest(std::unique_ptr<BaseRequest>(request)); });
     return cancelableCallback;
 }

@@ -68,6 +68,9 @@ public:
     bool isWriteToLog() const { return isWriteToLog_; }
     void setNotWriteToLog() { isWriteToLog_ = false; }
 
+    bool isResendable() const { return isResendable_; }
+    void setNotResendable() { isResendable_ = false; }
+
     void setRetCode(ApiRetCode retCode) { retCode_ = retCode; }
     ApiRetCode retCode() const { return retCode_; }
 
@@ -86,6 +89,7 @@ protected:
     std::string contentTypeHeader_;
     std::string bearerToken_ = "0";
     bool isIgnoreJsonParse_ = false;
+    bool isResendable_ = true;
     std::string json_;
 
     virtual std::string hostname(const std::string &domain, SubdomainType subdomain) const;

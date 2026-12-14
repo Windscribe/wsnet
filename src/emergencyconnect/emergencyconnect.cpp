@@ -3,7 +3,7 @@
 #include "utils/wsnet_logger.h"
 #include "failover/failovercontainer.h"
 #include "emergencyconnectendpoint.h"
-#include "utils/utils.h"
+#include "emergencyconnectorder.h"
 
 #ifndef FAILOVER_CONTAINER_PUBLIC
     #include "privatesettings.h"
@@ -86,25 +86,21 @@ void EmergencyConnect::onDnsResolved(std::uint64_t requestId, const std::string 
         if (it == dnsRequests_.end())
             return;
 
-        std::vector<std::shared_ptr<WSNetEmergencyConnectEndpoint>> endpoints;
+        std::vector<std::string> dnsIps;
         if (result->error()->isSuccess()) {
-            std::vector<std::shared_ptr<WSNetEmergencyConnectEndpoint>> list;
-            auto ips = result->ips();
-            ips = utils::randomizeList(ips);
-            for (const auto &ip : ips) {
-                endpoints.push_back(std::make_shared<EmergencyConnectEndpoint>(ip, 443, Protocol::kUdp));
-                endpoints.push_back(std::make_shared<EmergencyConnectEndpoint>(ip, 443, Protocol::kTcp));
-            }
+            dnsIps = result->ips();
         } else {
             g_logger->warn("EmergencyConnect::onDnsResolved failed. {}", result->error()->toString());
         }
 
-        std::vector<std::shared_ptr<WSNetEmergencyConnectEndpoint>> endpointsHardcoded;
-        endpointsHardcoded.push_back(std::make_shared<EmergencyConnectEndpoint>(PrivateSettings::instance().emergencyIP1(), 1194, Protocol::kUdp));
-        endpointsHardcoded.push_back(std::make_shared<EmergencyConnectEndpoint>(PrivateSettings::instance().emergencyIP2(), 1194, Protocol::kUdp));
-        endpointsHardcoded = utils::randomizeList(endpointsHardcoded);
+        // The servers from DNS and the hard-coded ones are tried alike: see emergencyEndpointOrder().
+        std::mt19937 rng(std::random_device{}());
+        auto order = emergencyEndpointOrder(dnsIps, PrivateSettings::instance().emergencyIPs(), kPort, rng);
 
-        endpoints.insert(endpoints.end(), endpointsHardcoded.begin(), endpointsHardcoded.end());
+        std::vector<std::shared_ptr<WSNetEmergencyConnectEndpoint>> endpoints;
+        for (const auto &e : order)
+            endpoints.push_back(std::make_shared<EmergencyConnectEndpoint>(e.ip, e.port, e.protocol));
+        g_logger->info("EmergencyConnect: {} servers ({} from DNS), {} endpoints", endpoints.size() / 2, dnsIps.size(), endpoints.size());
 
         it->second.second->call(endpoints);
         dnsRequests_.erase(it);

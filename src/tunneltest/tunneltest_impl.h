@@ -22,8 +22,10 @@ using TunnelTestResolveFn = std::function<void(const std::string &hostname, Reso
 
 // Issues one bridge checkIp. In production this is BridgeAPI::checkIp(). The callback runs on the
 // io_context thread, same as the resolver seam above. The returned handle cancels the request, so
-// one given up on does not keep waiting in BridgeAPI for a token.
-using TunnelTestCheckIpFn = std::function<std::shared_ptr<WSNetCancelableCallback>(RequestFinishedCallback callback)>;
+// one given up on does not keep waiting in BridgeAPI for a token. sentCallback runs, on the same
+// thread, when the request leaves BridgeAPI's queue for the node.
+using TunnelTestCheckIpFn = std::function<std::shared_ptr<WSNetCancelableCallback>(RequestFinishedCallback callback,
+                                                                                   std::function<void()> sentCallback)>;
 
 // Three phases inside one overall deadline. DNS comes first and is required: a node that answers
 // while the system resolver does not is a tunnel the user cannot browse through. Then the bridge
@@ -38,7 +40,7 @@ public:
     TunnelTest_impl(boost::asio::io_context &io_context, TunnelTestExitIpProbeFn exitIpProbeFn, TunnelTestResolveFn resolveFn,
                     TunnelTestCheckIpFn checkIpFn = {});
 
-    void run(TunnelTestCallback callback, bool isBridgeAllowed = true);
+    void run(TunnelTestCallback callback, bool isBridgeAllowed = true, bool isExitIpProbeAllowed = true);
 
 private:
     // One test run. Kept alive by the handlers that still have work to do, so a run the caller
@@ -50,8 +52,14 @@ private:
         // Index into the exit IP probe timeouts; the last one repeats.
         std::size_t exitIpProbeIndex = 0;
         bool isBridgeEnabled = false;
+        bool isExitIpProbeAllowed = true;
         bool isDnsProven = false;
         bool isCompleted = false;
+        // Whether the in-flight checkIp has left BridgeAPI's queue. Until it has, the wait is for the
+        // token and the node's rate limit, and the bridge budget is extended by it, up to what is
+        // left of this allowance for the run.
+        bool isCheckIpSent = false;
+        std::int64_t queueAllowanceLeftMs = 0;
 
         // Identifies the in-flight resolve or checkIp. A late answer from an earlier step compares
         // against it and is ignored; the deadline handler and the step callback both advance it.
@@ -88,7 +96,10 @@ private:
     void onResolved(std::shared_ptr<State> state, std::uint64_t stepId, std::shared_ptr<WSNetDnsRequestResult> result);
     void startBridge(std::shared_ptr<State> state);
     void checkIp(std::shared_ptr<State> state);
+    void onCheckIpSent(std::shared_ptr<State> state, std::uint64_t stepId);
     void onCheckIp(std::shared_ptr<State> state, std::uint64_t stepId, ApiRetCode retCode, const std::string &body);
+    // Gives the in-flight checkIp until timeoutMs from now, then falls back to the exit IP probe.
+    void setCheckIpDeadline(std::shared_ptr<State> state, std::uint64_t stepId, std::int64_t timeoutMs);
     void retryBridge(std::shared_ptr<State> state, const char *reason);
     void probeExitIp(std::shared_ptr<State> state);
     void onExitIpProbeFinished(std::shared_ptr<State> state, ApiRetCode retCode, const std::string &ipAddress);
@@ -98,6 +109,8 @@ private:
     // A resolve or exit IP probe failed: try `next` again after the retry delay, or end the run.
     void retry(std::shared_ptr<State> state, Step next);
     void complete(const std::shared_ptr<State> &state, bool isSuccess, const std::string &ipv4, const std::string &ipv6, const char *source);
+    // Where the bridge gives no address: the exit IP probe, or a failed run when it isn't allowed.
+    void fallBackFromBridge(std::shared_ptr<State> state);
     // Retires the in-flight step. False when this completion is stale or the run was cancelled.
     bool takeStep(const std::shared_ptr<State> &state, std::uint64_t stepId);
     // Time since the run started. Every log line carries it, so interleaved steps read as one timeline.

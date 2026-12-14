@@ -399,6 +399,10 @@ void ServerAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
         return;
     }
 
+    // A request to an overridden API domain never goes through a failover, so neither its failure
+    // nor its success says anything about the current failover.
+    const bool routedViaFailover = !it->second.request->isApiDomainOverriden();
+
     // A completed transport says nothing about what the server actually answered: error->isSuccess()
     // is only CURLE_OK. Of what did arrive, only a 5xx can be judged from the status alone; for
     // every other status the body decides, in handle() below, so a non-2xx that carries our JSON
@@ -410,8 +414,9 @@ void ServerAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
     // Only requests routed through a failover feed the doubt window: escalation replaces the
     // failover route, and a request sent in the connected-VPN state goes straight to the
     // primary domain -- there is no route to replace, so escalating would only produce a
-    // misleading "route is broken" log while the answer stays kNetworkError either way.
-    if (isApiUnavailable && it->second.bFromDisconnectedVPNState_
+    // misleading "route is broken" log while the answer stays kNetworkError either way. The same
+    // holds for a request to an overridden API domain.
+    if (isApiUnavailable && it->second.bFromDisconnectedVPNState_ && routedViaFailover
         && apiUnavailableWindow_.addAndCheckElapsed(std::chrono::steady_clock::now())) {
         g_logger->info("API request {}: the current failover has answered nothing but HTTP errors (last one {}) for over {} minutes, treating the route as broken",
                        it->second.request->name(), error->httpResponseCode(), kApiUnavailableDoubtWindow.count());
@@ -437,26 +442,30 @@ void ServerAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
         // handle() may cause the retcode to change.  Only call callback here if it's still successful.
         if (it->second.request->retCode() == ServerApiRetCode::kSuccess) {
             bWasSuccesfullRequest_ = true;
-            // The route is serving the API again, so a later 5xx starts a fresh doubt window
-            // instead of inheriting the age of an outage this request just proved to be over.
-            apiUnavailableWindow_.reset();
-            // The failover served a successful request; it is now confirmed and a later
-            // transient DNS error on it should no longer force a full re-probe.
-            currentFailoverUnconfirmed_ = false;
-            // Propagate the confirmation to sibling requests already in flight on this same
-            // fast-path failover. Each HttpRequestInfo captured bFastPathUnconfirmed_ at send
-            // time; without clearing it here, a transient DNS error on one of those siblings
-            // would still see its stale snapshot==true and tear down a now-confirmed working
-            // failover, triggering a spurious full re-probe.
-            for (auto &req : activeHttpRequests_) {
-                req.second.bFastPathUnconfirmed_ = false;
-            }
-            // A successful user-request is the strongest signal that the current failover
-            // works; extend its probe-cache freshness so a later TTL expiry stays on the
-            // fast path.
-            if (failoverState_ == FailoverState::kReady && failoverData_.has_value()
-                && !persistentSettings_.failoverId().empty()) {
-                probeCache_.put(persistentSettings_.failoverId(), *failoverData_, kProbeCacheTtl);
+            // An answer from an overridden API domain confirms nothing about the current failover:
+            // an unconfirmed fast-path failover must still fall back to the probe on a DNS error.
+            if (routedViaFailover) {
+                // The route is serving the API again, so a later 5xx starts a fresh doubt window
+                // instead of inheriting the age of an outage this request just proved to be over.
+                apiUnavailableWindow_.reset();
+                // The failover served a successful request; it is now confirmed and a later
+                // transient DNS error on it should no longer force a full re-probe.
+                currentFailoverUnconfirmed_ = false;
+                // Propagate the confirmation to sibling requests already in flight on this same
+                // fast-path failover. Each HttpRequestInfo captured bFastPathUnconfirmed_ at send
+                // time; without clearing it here, a transient DNS error on one of those siblings
+                // would still see its stale snapshot==true and tear down a now-confirmed working
+                // failover, triggering a spurious full re-probe.
+                for (auto &req : activeHttpRequests_) {
+                    req.second.bFastPathUnconfirmed_ = false;
+                }
+                // A successful user-request is the strongest signal that the current failover
+                // works; extend its probe-cache freshness so a later TTL expiry stays on the
+                // fast path.
+                if (failoverState_ == FailoverState::kReady && failoverData_.has_value()
+                    && !persistentSettings_.failoverId().empty()) {
+                    probeCache_.put(persistentSettings_.failoverId(), *failoverData_, kProbeCacheTtl);
+                }
             }
             it->second.request->callCallback();
             activeHttpRequests_.erase(it);
@@ -495,7 +504,11 @@ void ServerAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
     const bool shouldReprobe = !error->isDnsError()
                                || it->second.request->retCode() == ServerApiRetCode::kIncorrectJson
                                || it->second.bFastPathUnconfirmed_;
-    if (it->second.bFromDisconnectedVPNState_ && shouldReprobe) {
+    // A request to an overridden API domain is never resent here: executeRequest() would send it
+    // straight back to the same host, with no delay, forever if that host refuses at once (a local
+    // firewall). Its failure goes back to the caller, whose backoff paces the retries, and the
+    // current failover is kept.
+    if (it->second.bFromDisconnectedVPNState_ && shouldReprobe && routedViaFailover) {
 
         if (!it->second.bDiscard) {
             // Record the failover that just failed BEFORE resetting. A failover may keep
@@ -515,8 +528,12 @@ void ServerAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
             }
         }
 
-        // Repeat the execution of the request via failover
-        executeRequest(std::move(it->second.request));
+        // Repeat the execution of the request via failover, unless the API may have already acted on it
+        if (it->second.request->isResendable()) {
+            executeRequest(std::move(it->second.request));
+        } else {
+            setErrorCodeAndEmitRequestFinished(it->second.request.get(), ServerApiRetCode::kNetworkError);
+        }
 
     } else {
         setErrorCodeAndEmitRequestFinished(it->second.request.get(), ServerApiRetCode::kNetworkError);

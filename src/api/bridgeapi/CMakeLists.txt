@@ -9,6 +9,8 @@ target_sources(wsnet PRIVATE
     bridgeapi_requestsfactory.h
     bridgeapi_utils.cpp
     bridgeapi_utils.h
+    bridgeredirectrequest.cpp
+    bridgeredirectrequest.h
     bridgetokenrequest.cpp
     bridgetokenrequest.h
 )

@@ -11,7 +11,10 @@
 namespace wsnet {
 
 enum class UpdateChannel { kRelease = 0, kBeta, kGuineaPig, kInternal };
-enum class ApiRetCode { kSuccess = 0, kNetworkError, kNoNetworkConnection, kIncorrectJson, kFailoverFailed, kNoToken, kBridgeApiError };
+// kNotSent is BridgeAPI's only: the request never went to the node and nothing failed. It was replaced by a later one
+// before it could go, or bridge requests are suppressed by advanced parameters (WSNetBridgeAPI.h says which requests).
+// Nothing to retry; the node keeps whatever the last request that reached it left.
+enum class ApiRetCode { kSuccess = 0, kNetworkError, kNoNetworkConnection, kIncorrectJson, kFailoverFailed, kNoToken, kBridgeApiError, kNotSent };
 typedef ApiRetCode ServerApiRetCode; // for backward compatibility
 typedef std::function<void(ApiRetCode apiRetCode, const std::string &jsonData)> WSNetRequestFinishedCallback;
 // Fired once when the parallel backup-domain (failover) search starts. It is a plain
@@ -117,6 +120,10 @@ public:
 
     // returns your IP address, uses a failover mechanism, so it can work in restricted networks when a VPN is disconnected
     virtual std::shared_ptr<WSNetCancelableCallback> myIP(WSNetRequestFinishedCallback callback) = 0;
+    // POST /IpLookup: where a public IP is, from the API's geolocation data. data: {status (complete, partial, rate_limited,
+    // invalid_request), ip, location: {country_code, country_name, region_code, region_name, city, latitude, longitude,
+    // accuracy_radius_km}, network}. A 5xx answer completes with kNetworkError.
+    virtual std::shared_ptr<WSNetCancelableCallback> ipLookup(const std::string &ip, WSNetRequestFinishedCallback callback) = 0;
 
     virtual std::shared_ptr<WSNetCancelableCallback> mobileBillingPlans(const std::string &authHash, const std::string &mobilePlanType, const std::string &promo, int version, WSNetRequestFinishedCallback callback) = 0;
 
@@ -175,9 +182,66 @@ public:
 
     virtual std::shared_ptr<WSNetCancelableCallback> amneziawgUnblockParams(const std::string &authHash, WSNetRequestFinishedCallback callback) = 0;
 
+    // GET /HydraProfiles returns an eligible public profile for the requested datacenter.
+    virtual std::shared_ptr<WSNetCancelableCallback> managedHydraProfile(const std::string &authHash, int datacenterId, WSNetRequestFinishedCallback callback) = 0;
+
+    // GET /ResidentialData: the account's residential data balance and the countries it can be routed through.
+    // data: {enabled, bytes_left, bytes_used, countries: [{tag, country_code}], price_per_gb, min_gb, max_gb}. The tags
+    // (such as "RESI_US") are what BridgeAPI::setRedirects takes; the apps name the countries themselves.
+    virtual std::shared_ptr<WSNetCancelableCallback> residentialData(const std::string &authHash, WSNetRequestFinishedCallback callback) = 0;
+
     // Generate a random username/password for use in the signup flow
     virtual std::shared_ptr<WSNetCancelableCallback> generateRandomUsername(WSNetRequestFinishedCallback callback) = 0;
     virtual std::shared_ptr<WSNetCancelableCallback> generateRandomPassword(WSNetRequestFinishedCallback callback) = 0;
+
+    // Passkeys (WebAuthn). The platform's passkey API produces the credential as a JSON string
+    // (PublicKeyCredential.toJSON() in a browser, the registration/authentication response JSON on Android and
+    // Apple platforms); credentialJson is that string, sent as it is in the passkey_credential_json field. The
+    // library does not parse or change it. challengeId is the challenge_id from the options call the credential
+    // answers. A request that sends a credential is never resent: after kNetworkError its challenge may be spent.
+
+    // POST /Passkeys/login_options: the request options for signing in with a passkey.
+    // data: {challenge_id, options: {challenge, rpId, timeout, userVerification, allowCredentials}}.
+    virtual std::shared_ptr<WSNetCancelableCallback> passkeyLoginOptions(WSNetRequestFinishedCallback callback) = 0;
+    // POST /Passkeys/register_options: the creation options for signing up with a passkey.
+    // username - optional, empty for an account without a username.
+    // data: {challenge_id, username, options: {...}}.
+    virtual std::shared_ptr<WSNetCancelableCallback> passkeyRegisterOptions(const std::string &username, WSNetRequestFinishedCallback callback) = 0;
+    // POST /Session with a passkey assertion in place of username, password and 2FA code. The answer is the same
+    // as login()'s. The secure token and captcha parameters are the same as in login().
+    virtual std::shared_ptr<WSNetCancelableCallback> loginWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                                                      const std::string &secureToken, const std::string &captchaSolution,
+                                                                      const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY,
+                                                                      WSNetRequestFinishedCallback callback) = 0;
+    // POST /Users with a passkey registration in place of username and password. The answer is the same as
+    // signup()'s, and the other parameters are the same as in signup() (installer included).
+    virtual std::shared_ptr<WSNetCancelableCallback> signupWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                                                       const std::string &referringUsername, const std::string &email,
+                                                                       const std::string &voucherCode, const std::string &secureToken,
+                                                                       const std::string &captchaSolution, const std::vector<float> &captchaTrailX,
+                                                                       const std::vector<float> &captchaTrailY, const std::string &attestationToken,
+                                                                       const std::string &installer,
+                                                                       WSNetRequestFinishedCallback callback) = 0;
+    // GET /Passkeys: the account's passkeys.
+    // data: {passkeys: [{id, name, created_at, last_used_at}], passwordless, hashed_account}.
+    virtual std::shared_ptr<WSNetCancelableCallback> passkeys(const std::string &authHash, WSNetRequestFinishedCallback callback) = 0;
+    // POST /Passkeys/add_options: the creation options for adding a passkey to the account.
+    // currentPassword - proof that the user is present, which the API always requires here (error 605 without it):
+    // the account's password, or for a passwordless account the reauth_token from passkeyReauth().
+    virtual std::shared_ptr<WSNetCancelableCallback> passkeyAddOptions(const std::string &authHash, const std::string &currentPassword,
+                                                                       WSNetRequestFinishedCallback callback) = 0;
+    // POST /Passkeys: adds the passkey created from passkeyAddOptions() to the account.
+    // name - optional display name of the passkey.
+    virtual std::shared_ptr<WSNetCancelableCallback> addPasskey(const std::string &authHash, const std::string &credentialJson,
+                                                                const std::string &challengeId, const std::string &name,
+                                                                WSNetRequestFinishedCallback callback) = 0;
+    // DELETE /Passkeys/<passkeyId>. passkeyId is an id from passkeys(), decimal digits only. Any other value is
+    // not sent, since it would address a different endpoint, and the callback gets kIncorrectJson with empty data.
+    virtual std::shared_ptr<WSNetCancelableCallback> deletePasskey(const std::string &authHash, const std::string &passkeyId,
+                                                                   WSNetRequestFinishedCallback callback) = 0;
+    // POST /Passkeys/reauth: confirms the signed-in user with a passkey assertion. data: {reauth_token}.
+    virtual std::shared_ptr<WSNetCancelableCallback> passkeyReauth(const std::string &authHash, const std::string &credentialJson,
+                                                                   const std::string &challengeId, WSNetRequestFinishedCallback callback) = 0;
 };
 
 } // namespace wsnet

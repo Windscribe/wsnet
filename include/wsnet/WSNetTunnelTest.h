@@ -27,6 +27,9 @@ public:
     // isBridgeAllowed is false for a custom config. The bridge address is internal to a
     // Windscribe node, so it is not a valid exit-IP source there.
     virtual std::shared_ptr<WSNetCancelableCallback> start(bool isBridgeAllowed, WSNetTunnelTestCallback callback) = 0;
+    // start(true, ...) whose exit IP can only be the node's own, from the bridge checkIp: where start() would fall back
+    // to the exit IP probe, which reports wherever web traffic currently leaves from, this fails instead.
+    virtual std::shared_ptr<WSNetCancelableCallback> startBridgeOnly(WSNetTunnelTestCallback callback) = 0;
 };
 
 } // namespace wsnet

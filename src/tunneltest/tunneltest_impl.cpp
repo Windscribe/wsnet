@@ -21,6 +21,11 @@ constexpr std::int64_t kMinProbeTimeoutMs = 100;
 // caller's to wait out before start(), not something this test guesses at.
 constexpr std::int64_t kTotalMs = 14000;
 constexpr std::int64_t kBridgeBudgetMs = 6000;
+// BridgeAPI holds a checkIp until the connection's token arrives and paces requests to the node 2.1 s
+// apart, behind the pin the connect flow sends at the same time. That wait is not the node's answer
+// time, so it extends the bridge budget, up to this much over the run: a pin, its resend after a 429,
+// and their answers.
+constexpr std::int64_t kBridgeQueueAllowanceMs = 4500;
 constexpr std::uint32_t kDnsTimeoutMs = 2000;
 const std::vector<std::uint32_t> kExitIpProbeTimeouts{2000, 4000, 8000};
 // How long a successful IPv4 probe waits for the IPv6 one. Both start together over the same tunnel,
@@ -86,11 +91,12 @@ TunnelTest_impl::TunnelTest_impl(boost::asio::io_context &io_context, TunnelTest
 {
 }
 
-void TunnelTest_impl::run(TunnelTestCallback callback, bool isBridgeAllowed)
+void TunnelTest_impl::run(TunnelTestCallback callback, bool isBridgeAllowed, bool isExitIpProbeAllowed)
 {
     auto state = std::make_shared<State>(io_context_);
     state->callback = callback;
     state->isBridgeEnabled = isBridgeAllowed && checkIpFn_;
+    state->isExitIpProbeAllowed = isExitIpProbeAllowed;
     g_logger->info("Tunnel test: start, total {} ms, bridge budget {} ms{}", kTotalMs, kBridgeBudgetMs,
                    state->isBridgeEnabled ? "" : " (bridge disabled)");
     state->overallStart = std::chrono::steady_clock::now();
@@ -145,12 +151,13 @@ void TunnelTest_impl::onResolved(std::shared_ptr<State> state, std::uint64_t ste
 void TunnelTest_impl::startBridge(std::shared_ptr<State> state)
 {
     if (!state->isBridgeEnabled) {
-        probeExitIp(state);
+        fallBackFromBridge(state);
         return;
     }
     // The budget starts once DNS is proven, so a slow resolver does not eat the bridge's share.
     const std::int64_t budgetMs = std::min(kBridgeBudgetMs, totalRemainingMs(*state));
     state->bridgeDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
+    state->queueAllowanceLeftMs = kBridgeQueueAllowanceMs;
     checkIp(state);
 }
 
@@ -162,7 +169,7 @@ void TunnelTest_impl::checkIp(std::shared_ptr<State> state)
     const std::int64_t remaining = bridgeRemainingMs(*state);
     if (remaining < kMinProbeTimeoutMs) {
         g_logger->info("Tunnel test +{} ms bridge: budget exhausted, falling back to exit IP probe", elapsedMs(*state));
-        probeExitIp(state);
+        fallBackFromBridge(state);
         return;
     }
 
@@ -171,21 +178,51 @@ void TunnelTest_impl::checkIp(std::shared_ptr<State> state)
     // this deadline only stops a token wait or a request from outliving the bridge budget.
     const auto stepId = ++state->stepId;
     state->stepStart = std::chrono::steady_clock::now();
-    state->timer.expires_after(std::chrono::milliseconds(remaining));
-    state->timer.async_wait([this, state, stepId](const boost::system::error_code &ec) {
-        if (ec || !takeStep(state, stepId))
-            return;
-        g_logger->info("Tunnel test +{} ms bridge: no answer in {} ms, budget exhausted, falling back to exit IP probe",
-                       elapsedMs(*state), utils::since(state->stepStart).count());
-        probeExitIp(state);
-    });
+    state->isCheckIpSent = false;
+    // Until the request leaves BridgeAPI's queue it may also use what is left of the queue allowance.
+    setCheckIpDeadline(state, stepId, std::min(remaining + state->queueAllowanceLeftMs, totalRemainingMs(*state)));
 
     auto gate = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(
         [this, state, stepId](ApiRetCode retCode, const std::string &body) {
             onCheckIp(state, stepId, retCode, body);
         });
     state->step = gate;
-    state->stepRequest = checkIpFn_(gate);
+    // Weak: BridgeAPI keeps the request, and with it this callback, until it is answered or dropped.
+    std::weak_ptr<State> weakState = state;
+    state->stepRequest = checkIpFn_(gate, [this, weakState, stepId] {
+        if (auto state = weakState.lock())
+            onCheckIpSent(state, stepId);
+    });
+}
+
+void TunnelTest_impl::onCheckIpSent(std::shared_ptr<State> state, std::uint64_t stepId)
+{
+    // A request the node turned away (429) is sent again; its second wait in the queue is not credited.
+    if (stepId != state->stepId || state->isCheckIpSent || state->callback->isCanceled())
+        return;
+    state->isCheckIpSent = true;
+
+    const std::int64_t queuedMs = std::min<std::int64_t>(utils::since(state->stepStart).count(), state->queueAllowanceLeftMs);
+    if (queuedMs > 0) {
+        state->queueAllowanceLeftMs -= queuedMs;
+        const auto overallDeadline = state->overallStart + std::chrono::milliseconds(kTotalMs);
+        state->bridgeDeadline = std::min(state->bridgeDeadline + std::chrono::milliseconds(queuedMs), overallDeadline);
+        g_logger->info("Tunnel test +{} ms bridge: checkIp waited {} ms in BridgeAPI's queue, bridge budget extended by it",
+                       elapsedMs(*state), queuedMs);
+    }
+    setCheckIpDeadline(state, stepId, std::max<std::int64_t>(bridgeRemainingMs(*state), 0));
+}
+
+void TunnelTest_impl::setCheckIpDeadline(std::shared_ptr<State> state, std::uint64_t stepId, std::int64_t timeoutMs)
+{
+    state->timer.expires_after(std::chrono::milliseconds(timeoutMs));
+    state->timer.async_wait([this, state, stepId](const boost::system::error_code &ec) {
+        if (ec || !takeStep(state, stepId))
+            return;
+        g_logger->info("Tunnel test +{} ms bridge: no answer in {} ms{}, budget exhausted, falling back to exit IP probe",
+                       elapsedMs(*state), utils::since(state->stepStart).count(), state->isCheckIpSent ? "" : " (still queued in BridgeAPI)");
+        fallBackFromBridge(state);
+    });
 }
 
 void TunnelTest_impl::onCheckIp(std::shared_ptr<State> state, std::uint64_t stepId, ApiRetCode retCode, const std::string &body)
@@ -208,7 +245,7 @@ void TunnelTest_impl::onCheckIp(std::shared_ptr<State> state, std::uint64_t step
     }
     g_logger->info("Tunnel test +{} ms bridge: {} ({}) in {} ms, falling back to exit IP probe", elapsedMs(*state),
                    bridgeFallthroughReason(retCode), static_cast<int>(retCode), stepMs);
-    probeExitIp(state);
+    fallBackFromBridge(state);
 }
 
 void TunnelTest_impl::retryBridge(std::shared_ptr<State> state, const char *reason)
@@ -216,7 +253,7 @@ void TunnelTest_impl::retryBridge(std::shared_ptr<State> state, const char *reas
     if (bridgeRemainingMs(*state) - kBridgeRetryDelayMs < kMinProbeTimeoutMs) {
         g_logger->info("Tunnel test +{} ms bridge: {} in {} ms, budget exhausted, falling back to exit IP probe", elapsedMs(*state), reason,
                        utils::since(state->stepStart).count());
-        probeExitIp(state);
+        fallBackFromBridge(state);
         return;
     }
     g_logger->info("Tunnel test +{} ms bridge: {} in {} ms, retrying", elapsedMs(*state), reason, utils::since(state->stepStart).count());
@@ -226,6 +263,15 @@ void TunnelTest_impl::retryBridge(std::shared_ptr<State> state, const char *reas
             return;
         checkIp(state);
     });
+}
+
+void TunnelTest_impl::fallBackFromBridge(std::shared_ptr<State> state)
+{
+    if (state->isExitIpProbeAllowed) {
+        probeExitIp(state);
+        return;
+    }
+    complete(state, false, std::string(), std::string(), "bridge only, no exit IP probe");
 }
 
 void TunnelTest_impl::probeExitIp(std::shared_ptr<State> state)

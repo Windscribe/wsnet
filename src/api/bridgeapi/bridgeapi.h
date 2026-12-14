@@ -9,6 +9,7 @@
 
 namespace wsnet {
 
+class BaseRequest;
 class BridgeAPI_impl;
 
 class BridgeAPI : public WSNetBridgeAPI
@@ -26,6 +27,13 @@ public:
     std::shared_ptr<WSNetCancelableCallback> pinIp(const std::string &ip, WSNetRequestFinishedCallback callback) override;
     std::shared_ptr<WSNetCancelableCallback> rotateIp(WSNetRequestFinishedCallback callback) override;
     std::shared_ptr<WSNetCancelableCallback> checkIp(WSNetRequestFinishedCallback callback) override;
+    // checkIp() for the tunnel test, which also hears when the request leaves the queue for the node: the wait for the
+    // token and the rate limit before that says nothing about the tunnel. sentCallback runs on the io_context thread.
+    std::shared_ptr<WSNetCancelableCallback> checkIp(WSNetRequestFinishedCallback callback, std::function<void()> sentCallback);
+    std::shared_ptr<WSNetCancelableCallback> setRedirects(const std::string &allTag, const std::vector<std::string> &domains,
+                                                          const std::vector<std::string> &tags, WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> clearRedirects(WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> redirectTags(WSNetRequestFinishedCallback callback) override;
 
 private:
     std::unique_ptr<BridgeAPI_impl> impl_;
@@ -36,6 +44,7 @@ private:
     std::uint32_t subscriberId_;
 
     void onVPNConnectStateChanged(bool isConnected);
+    std::shared_ptr<WSNetCancelableCallback> postRedirectRequest(BaseRequest *request, std::shared_ptr<WSNetCancelableCallback> callback);
 };
 
 } // namespace wsnet

@@ -122,6 +122,8 @@ SessionStatus *SessionStatus::createFromJson(const std::string &json)
     ss->billingPlanId_ = data["billing_plan_id"].GetInt();
     ss->trafficUsed_ = data["traffic_used"].GetInt64();
     ss->trafficMax_ = data["traffic_max"].GetInt64();
+    // Only an API that sells residential data sends res_data, so its presence turns the feature on.
+    ss->hasResidentialData_ = data.HasMember("res_data") && data["res_data"].IsObject();
     ss->userId_ = safeGetString(data, "user_id");
     ss->username_ = safeGetString(data, "username");
     ss->email_ = safeGetString(data, "email");
@@ -247,6 +249,11 @@ std::int64_t SessionStatus::trafficUsed() const
 std::int64_t SessionStatus::trafficMax() const
 {
     return trafficMax_;
+}
+
+bool SessionStatus::hasResidentialData() const
+{
+    return hasResidentialData_;
 }
 
 std::string SessionStatus::authHash() const

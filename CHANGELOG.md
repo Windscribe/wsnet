@@ -1,3 +1,45 @@
+1.5.51 (11/12/2026)
+All:
+   * Drop weaker TLS key exchanges: X25519, P-256 (secp256r1), ffdhe2048 and ffdhe3072.
+   * EmergencyConnect improved to balance fairly across all servers, over UDP and TCP; new hard-coded IPs were added.
+
+
+1.5.50 (10/12/2026)
+All:
+   * Request managed Hydra profiles from the VPN API.
+
+   
+1.5.49 (unreleased)
+All:
+   * ServerAPI passkey (WebAuthn) requests. The credential the platform's passkey API returns goes to the API as it is, as a JSON string in the `passkey_credential_json` form field, with the `challenge_id` of the options it answers in `passkey_challenge_id`. `passkeyLoginOptions()` POST /Passkeys/login_options and `passkeyRegisterOptions(username)` POST /Passkeys/register_options get the options; `loginWithPasskey(...)` POST /Session and `signupWithPasskey(...)` POST /Users take the credential in place of username and password, with the other parameters of `login` and `signup`. For a signed-in account: `passkeys(authHash)` GET /Passkeys, `passkeyAddOptions(authHash, currentPassword)` POST /Passkeys/add_options, `addPasskey(authHash, credentialJson, challengeId, name)` POST /Passkeys, `deletePasskey(authHash, passkeyId)` DELETE /Passkeys/<id> and `passkeyReauth(authHash, credentialJson, challengeId)` POST /Passkeys/reauth.
+   * `deletePasskey` sends nothing unless the id is decimal digits, since the id is part of the path; the callback then gets `kIncorrectJson`.
+   * ApiResourcesManager `loginWithPasskey(...)` and `signupWithPasskey(...)`: passkey counterparts of `login` and `signup`, with the same notifications and results. Unlike them they are not sent again after a network error, which is reported as `kLoginFailed` with `kNoApiConnectivity`: the request may have reached the API, which spends the challenge on the first request it gets.
+   * New test target `wsnet_offline_test`: the tests that never touch the network (the passkey requests and ApiResourcesManager), runnable without the test account's credentials that `wsnet_test` logs in with. They run in `wsnet_test` as well.
+
+
+1.5.48 (24/11/2026)
+All:
+   * ServerAPI `ipLookup(ip)`: POST /IpLookup, the location of a public IP from the API's geolocation data.
+
+
+1.5.47 (24/11/2026)
+All:
+   * ApiResourcesManager fetches GET /ResidentialData itself for Pro accounts once the API sells residential data, which it shows by sending `res_data` in the session: within a second of the first session that has it (or of the account becoming Pro), then with the locations every 24 hours, and the answer is saved for the next launch. `isResidentialDataAvailable()` turns on with that session and stays on until logout, even if a later session leaves `res_data` out. `residentialData()` returns the saved answer while it is on, and is empty otherwise. `kResidentialDataUpdated` reports both after `kLoginOk`, which does not wait for the fetch.
+
+
+1.5.46 (13/11/2026)
+All:
+   * BridgeAPI can set, clear and list the node's layer 7 redirects (residential data): `setRedirects(allTag, domains, tags)` sends POST /v1/redirect/map with a JSON body (`{"all": tag}` and/or `{"map": {domain: tag}}`), `clearRedirects()` DELETE /v1/redirect/map, and `redirectTags()` GET /v1/redirect/tags. Like `pinIp`, they wait for the connection's session token. They go out one at a time, at least 2.1 s after the previous request to the node (bridge allows 0.5 requests per second per tunnel), and one the node rate-limits (429) is sent again, up to three sends. Any 2xx is a success for them, with or without a body.
+   * ServerAPI `residentialData(authHash)`: GET /ResidentialData, the account's residential data balance and the countries it can use.
+   * The server list exposes each datacenter's airport code: `ServerGroup::iata` on desktop, `iata` in each group of `locationsJson()` on Android and iOS. It is the default tag a node routes a Double Hop second hop through (`BridgeAPI::setRedirects`).
+   * `WSNetTunnelTest::startBridgeOnly()`: the tunnel test with the node's own IP as its only answer. It runs like `start(true, ...)`, DNS then the bridge checkIp with the same budget, but where `start()` would fall back to the exit IP probe it fails instead. Double Hop compares the exit IP against the node's own, and with a redirect in place the exit IP probe reports the second hop's IP instead.
+   * BridgeAPI's pin, IP check and IP rotation now go through the same queue as the redirect requests, since the node rate-limits all of them together (0.5/s per tunnel, burst 1; only /v1/token is exempt). Sent together on connect, the pin and the tunnel test's IP check used to get one of them turned away with a 429, which apps showed as a failed pin. Waiting requests go by kind (the pin, the IP checks, the rotation, then the redirects), one at a time and 2.1 s apart, and a 429 is sent again for each of them. A rotation without a connection fails at once.
+   * Only the latest set or clear of the redirect map waits, and only the latest pin: a newer one replaces one still waiting, and the replaced request completes with the new `ApiRetCode::kNotSent` (7). With bridge requests suppressed by advanced parameters, the redirect requests complete with `kNotSent` instead of `kSuccess`, so `kSuccess` always means the node took the map; the other bridge requests still complete with `kSuccess`.
+   * The tunnel test no longer spends its 6 s bridge budget on the wait in BridgeAPI's queue: the time a checkIp waits there for the token and its turn behind the pin extends the budget, up to 4.5 s over the run. A checkIp that never leaves the queue still falls back to the exit IP probe once that is spent.
+   * ServerAPI no longer resends a request to an overridden API domain (`setApiResolutionsSettings`) after a transport failure. With the VPN disconnected it went straight back to the same host with no delay, so a host that refused at once (a local firewall, a stopped server) kept it looping at about 1,200 requests a second without ever answering the caller. Such a failure now completes with `kNetworkError`, so the caller's backoff paces the retries, and it no longer resets the current failover or clears the saved failover id.
+   * An answer from an overridden API domain no longer counts for the current failover: a success no longer confirms a failover taken from the saved settings, and its 5xx answers no longer count toward replacing that failover.
+
+
 1.5.45 (28/10/2026)
 Android:
    * curl now reads CLOCK_MONOTONIC instead of CLOCK_MONOTONIC_RAW. Some Android images, including the API 24 arm64 emulator, run CLOCK_MONOTONIC_RAW at roughly 3x real time and step it backwards by several minutes, which drove `Curl_timeleft()` negative and failed every API request with `CURLE_OPERATION_TIMEDOUT` within milliseconds, mid-handshake. This also leaves the library with a single monotonic clock domain, since boost::asio and std::chrono::steady_clock already use CLOCK_MONOTONIC.

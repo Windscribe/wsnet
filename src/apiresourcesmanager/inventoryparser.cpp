@@ -383,6 +383,7 @@ void InventoryParser::fillServerLocations(WSNetServerLocations &result,
             group.id          = dc.id;
             group.city        = dc.city;
             group.nick        = dc.nick;
+            group.iata        = dc.iata;
             group.status      = dc.status;
             group.premiumOnly = dc.premiumOnly;
             group.wgPubKey    = dc.wgPubkey;
@@ -514,6 +515,7 @@ void InventoryParser::fillServerLocationsJson(WSNetServerLocations &result,
             jsonGroup.AddMember("id",            dc.id, alloc);
             jsonGroup.AddMember("city",          rapidjson::Value(dc.city.c_str(), alloc), alloc);
             jsonGroup.AddMember("nick",          rapidjson::Value(dc.nick.c_str(), alloc), alloc);
+            jsonGroup.AddMember("iata",          rapidjson::Value(dc.iata.c_str(), alloc), alloc);
             jsonGroup.AddMember("premium_only",  dc.premiumOnly, alloc);
             jsonGroup.AddMember("status",        dc.status, alloc);
             jsonGroup.AddMember("p2p",           dc.p2p, alloc);

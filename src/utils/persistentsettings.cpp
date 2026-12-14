@@ -59,6 +59,8 @@ PersistentSettings::PersistentSettings(const std::string &settings)
             amneziawgUnblockParams_ = jsonObject["amneziawgUnblockParams"].GetString();
         if (jsonObject.HasMember("amneziawgConfigId") && jsonObject["amneziawgConfigId"].IsString())
             amneziawgConfigId_ = jsonObject["amneziawgConfigId"].GetString();
+        if (jsonObject.HasMember("residentialData") && jsonObject["residentialData"].IsString())
+            residentialData_ = jsonObject["residentialData"].GetString();
         if (jsonObject.HasMember("sessionToken")) {
             if (jsonObject["sessionToken"].IsObject()) {
                 auto now = std::chrono::system_clock::now();
@@ -277,6 +279,18 @@ std::string PersistentSettings::amneziawgConfigId() const
     return amneziawgConfigId_;
 }
 
+void PersistentSettings::setResidentialData(const std::string &residentialData)
+{
+    std::lock_guard locker(mutex_);
+    residentialData_ = residentialData;
+}
+
+std::string PersistentSettings::residentialData() const
+{
+    std::lock_guard locker(mutex_);
+    return residentialData_;
+}
+
 void PersistentSettings::setSessionTokens(const std::map<std::string, std::pair<std::string, std::int64_t>> &sessionTokens)
 {
     std::lock_guard locker(mutex_);
@@ -328,6 +342,8 @@ std::string PersistentSettings::getAsString() const
         doc.AddMember("amneziawgUnblockParams", StringRef(amneziawgUnblockParams_.c_str()), doc.GetAllocator());
     if (!amneziawgConfigId_.empty())
         doc.AddMember("amneziawgConfigId", StringRef(amneziawgConfigId_.c_str()), doc.GetAllocator());
+    if (!residentialData_.empty())
+        doc.AddMember("residentialData", StringRef(residentialData_.c_str()), doc.GetAllocator());
 
     if (!sessionTokens_.empty()) {
         Value tokenObj(kObjectType);

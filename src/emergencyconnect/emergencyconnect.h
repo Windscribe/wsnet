@@ -22,6 +22,9 @@ public:
     std::shared_ptr<WSNetCancelableCallback> getIpEndpoints(WSNetEmergencyConnectCallback callback) override;
 
 private:
+    // Every emergency connect server serves OpenVPN on this port over both UDP and TCP.
+    static constexpr std::uint16_t kPort = 443;
+
     boost::asio::io_context &io_context_;
     IFailoverContainer *failoverContainer_;
     WSNetDnsResolver *dnsResolver_;

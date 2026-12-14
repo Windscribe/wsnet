@@ -147,6 +147,12 @@ Tests are Google Test based:
 
 Test files are in `src/private/tests/` and named `*.test.cpp`.
 
+`wsnet_test` logs in with the test account before running anything (`DESKTOP_TEAM_TEST_USER` and `DESKTOP_TEAM_TEST_USER_PASSWORD` in the environment). The tests that never touch the network are also built into `wsnet_offline_test`, which needs neither:
+
+```bash
+./build/test/wsnet_offline_test
+```
+
 ### Code Coverage
 
 Coverage is enabled automatically when building with tests on non-Windows platforms:

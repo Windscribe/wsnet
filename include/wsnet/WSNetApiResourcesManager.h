@@ -25,7 +25,8 @@ enum class ApiResourcesManagerNotification {
     kLogoutFinished,
     kAuthTokenFinished,
     kAmneziawgUnblockParamsFinished,
-    kAmneziawgConfigIdUpdated
+    kAmneziawgConfigIdUpdated,
+    kResidentialDataUpdated  // isResidentialDataAvailable(), residentialData()
 };
 
 enum class LoginResult {
@@ -140,11 +141,46 @@ public:
     virtual std::string authTokenResult() const = 0;
     virtual std::string amneziawgUnblockParams() const = 0;
     virtual std::string amneziawgConfigId() const = 0;
+    // True once a session from the API has had res_data (the API sells residential data), until logout. A later session
+    // without it does not turn it off. Read it after kLoginOk, then on each kResidentialDataUpdated.
+    virtual bool isResidentialDataAvailable() const = 0;
+    // GET /ResidentialData's answer (see WSNetServerAPI::residentialData) while isResidentialDataAvailable(), else empty.
+    // Fetched for Pro accounts within a second of it becoming available or of becoming Pro, then with the locations.
+    // kLoginOk does not wait for it. An account that stops being Pro keeps the last answer until logout.
+    virtual std::string residentialData() const = 0;
 
     // this function is for debugging purposes, allows to set arbitrary resource update intervals
     virtual void setUpdateIntervals(int sessionInDisconnectedStateMs, int sessionInConnectedStateMs,
                                     int locationsMs, int staticIpsMs, int serverConfigsAndCredentialsMs,
                                     int portMapMs, int notificationsMs, int checkUpdateMs, int amneziawgUnblockParamsMs) = 0;
+
+    // login with a passkey: credentialJson is the platform's WebAuthn assertion JSON and challengeId the
+    // challenge_id it answers, both as in WSNetServerAPI::loginWithPasskey
+    // optionally send captcha data
+    // Returns the result in the notifications kLoginOk/kLoginFailed
+    // Unlike login, the request is not sent again after a network error (no answer, or an HTTP 5xx): it is reported
+    // at once as kLoginFailed with kNoApiConnectivity. The request may have reached the API, which spends the
+    // challenge on the first request it gets, so get new options and a new credential before trying again.
+    // kNoConnectivity (the device is offline, nothing was sent) and kInvalidSecurityToken (708, a wrong or expired
+    // captcha/secure token) leave the challenge unspent: call again with the same credentialJson and challengeId,
+    // and for kInvalidSecurityToken a new secure token.
+    virtual void loginWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                  const std::string &secureToken,
+                                  const std::string &captchaSolution = std::string(),
+                                  const std::vector<float> &captchaTrailX = std::vector<float>(),
+                                  const std::vector<float> &captchaTrailY = std::vector<float>()) = 0;
+
+    // signup with a passkey in place of username/password, the other parameters are the same as in signup
+    // Returns the result in the notifications kLoginOk/kLoginFailed
+    // Network errors, kNoConnectivity and kInvalidSecurityToken are as described for loginWithPasskey. After
+    // kNoApiConnectivity the account may have been created although no answer arrived.
+    virtual void signupWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                   const std::string &referringUsername,
+                                   const std::string &email, const std::string &voucherCode,
+                                   const std::string &secureToken,
+                                   const std::string &captchaSolution = std::string(),
+                                   const std::vector<float> &captchaTrailX = std::vector<float>(),
+                                   const std::vector<float> &captchaTrailY = std::vector<float>()) = 0;
 
 };
 

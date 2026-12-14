@@ -75,6 +75,7 @@ public:
                                                                        WSNetRequestFinishedCallback callback) override;
 
     std::shared_ptr<WSNetCancelableCallback> myIP(WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> ipLookup(const std::string &ip, WSNetRequestFinishedCallback callback) override;
 
     std::shared_ptr<WSNetCancelableCallback> mobileBillingPlans(const std::string &authHash, const std::string &mobilePlanType, const std::string &promo, int version, WSNetRequestFinishedCallback callback) override;
 
@@ -120,9 +121,35 @@ public:
     std::shared_ptr<WSNetCancelableCallback> authTokenSignup(const std::string &username, bool useAsciiCaptcha, WSNetRequestFinishedCallback callback) override;
     std::shared_ptr<WSNetCancelableCallback> passwordRecovery(const std::string &email, WSNetRequestFinishedCallback callback) override;
     std::shared_ptr<WSNetCancelableCallback> amneziawgUnblockParams(const std::string &authHash, WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> managedHydraProfile(const std::string &authHash, int datacenterId, WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> residentialData(const std::string &authHash, WSNetRequestFinishedCallback callback) override;
 
     std::shared_ptr<WSNetCancelableCallback> generateRandomUsername(WSNetRequestFinishedCallback callback) override;
     std::shared_ptr<WSNetCancelableCallback> generateRandomPassword(WSNetRequestFinishedCallback callback) override;
+
+    std::shared_ptr<WSNetCancelableCallback> passkeyLoginOptions(WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> passkeyRegisterOptions(const std::string &username, WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> loginWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                                              const std::string &secureToken, const std::string &captchaSolution,
+                                                              const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY,
+                                                              WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> signupWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                                               const std::string &referringUsername, const std::string &email,
+                                                               const std::string &voucherCode, const std::string &secureToken,
+                                                               const std::string &captchaSolution, const std::vector<float> &captchaTrailX,
+                                                               const std::vector<float> &captchaTrailY, const std::string &attestationToken,
+                                                               const std::string &installer,
+                                                               WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> passkeys(const std::string &authHash, WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> passkeyAddOptions(const std::string &authHash, const std::string &currentPassword,
+                                                               WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> addPasskey(const std::string &authHash, const std::string &credentialJson,
+                                                        const std::string &challengeId, const std::string &name,
+                                                        WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> deletePasskey(const std::string &authHash, const std::string &passkeyId,
+                                                           WSNetRequestFinishedCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> passkeyReauth(const std::string &authHash, const std::string &credentialJson,
+                                                           const std::string &challengeId, WSNetRequestFinishedCallback callback) override;
 
 private:
     std::unique_ptr<ServerAPI_impl> impl_;

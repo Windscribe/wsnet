@@ -7,17 +7,18 @@
 
 namespace wsnet {
 
-class WSNetBridgeAPI;
+class BridgeAPI;
 class WSNetDnsResolver;
 
 // Thread safe. start() may be called from any thread; the run itself happens on the io_context thread.
 class TunnelTest : public WSNetTunnelTest
 {
 public:
-    TunnelTest(boost::asio::io_context &io_context, WSNetDnsResolver *dnsResolver, WSNetBridgeAPI *bridgeAPI,
+    TunnelTest(boost::asio::io_context &io_context, WSNetDnsResolver *dnsResolver, BridgeAPI *bridgeAPI,
                WSNetHttpNetworkManager *httpNetworkManager);
 
     std::shared_ptr<WSNetCancelableCallback> start(bool isBridgeAllowed, WSNetTunnelTestCallback callback) override;
+    std::shared_ptr<WSNetCancelableCallback> startBridgeOnly(WSNetTunnelTestCallback callback) override;
 
 private:
     boost::asio::io_context &io_context_;

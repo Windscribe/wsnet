@@ -116,6 +116,15 @@ BaseRequest *serverapi_requests_factory::myIP(RequestFinishedCallback callback)
     return new BaseRequest(HttpMethod::kGet, SubdomainType::kApi, RequestPriority::kNormal, "MyIp", std::map<std::string, std::string>(), callback);
 }
 
+BaseRequest *serverapi_requests_factory::ipLookup(const std::string &ip, RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    extraParams["ip"] = ip;
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "IpLookup", extraParams, callback);
+    request->setContentTypeHeader("Content-type: application/x-www-form-urlencoded");
+    return request;
+}
+
 BaseRequest *serverapi_requests_factory::serverCredentials(const std::string &authHash, bool isOpenVpnProtocol, RequestFinishedCallback callback)
 {
     std::map<std::string, std::string> extraParams;
@@ -554,6 +563,21 @@ BaseRequest *serverapi_requests_factory::amneziawgUnblockParams(const std::strin
     return request;
 }
 
+BaseRequest *serverapi_requests_factory::managedHydraProfile(const std::string &authHash, int datacenterId, RequestFinishedCallback callback)
+{
+    const std::map<std::string, std::string> extraParams = {{"datacenter_id", std::to_string(datacenterId)}};
+    auto request = new BaseRequest(HttpMethod::kGet, SubdomainType::kApi, RequestPriority::kNormal, "HydraProfiles", extraParams, callback);
+    request->setBearerToken(authHash);
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::residentialData(const std::string &authHash, RequestFinishedCallback callback)
+{
+    auto request = new BaseRequest(HttpMethod::kGet, SubdomainType::kApi, RequestPriority::kNormal, "ResidentialData", std::map<std::string, std::string>(), callback);
+    request->setBearerToken(authHash);
+    return request;
+}
+
 BaseRequest *serverapi_requests_factory::generateRandomUsername(RequestFinishedCallback callback)
 {
     std::map<std::string, std::string> extraParams;
@@ -565,6 +589,113 @@ BaseRequest *serverapi_requests_factory::generateRandomPassword(RequestFinishedC
 {
     std::map<std::string, std::string> extraParams;
     auto request = new BaseRequest(HttpMethod::kGet, SubdomainType::kApi, RequestPriority::kNormal, "CredGenerator/password", extraParams, callback);
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::passkeyLoginOptions(RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "Passkeys/login_options", extraParams, callback);
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::passkeyRegisterOptions(const std::string &username, RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    extraParams["username"] = username;
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "Passkeys/register_options", extraParams, callback);
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::loginWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                                          const std::string &sessionTypeId, const std::string &secureToken, const std::string &captchaSolution,
+                                                          const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY, RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    extraParams["passkey_credential_json"] = credentialJson;
+    extraParams["passkey_challenge_id"] = challengeId;
+    extraParams["session_type_id"] = sessionTypeId;
+    auto captchaParams = urlquery_utils::buildCaptchaParams(secureToken, captchaSolution, captchaTrailX, captchaTrailY);
+    extraParams.insert(captchaParams.begin(), captchaParams.end());
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "Session", extraParams, callback);
+    request->setNotResendable();
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::signupWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                                           const std::string &referringUsername, const std::string &email,
+                                                           const std::string &sessionTypeId, const std::string &voucherCode,
+                                                           const std::string &secureToken, const std::string &captchaSolution,
+                                                           const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY,
+                                                           const std::string &attestationToken, const std::string &installer, RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    extraParams["session_type_id"] = sessionTypeId;
+    extraParams["passkey_credential_json"] = credentialJson;
+    extraParams["passkey_challenge_id"] = challengeId;
+    extraParams["referring_username"] = referringUsername;
+    extraParams["email"] = email;
+    extraParams["voucher_code"] = voucherCode;
+    extraParams["attestation_token"] = attestationToken;
+    extraParams["installer"] = normalizedInstaller(installer);
+    auto captchaParams = urlquery_utils::buildCaptchaParams(secureToken, captchaSolution, captchaTrailX, captchaTrailY);
+    extraParams.insert(captchaParams.begin(), captchaParams.end());
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "Users", extraParams, callback);
+    request->setNotResendable();
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::passkeys(const std::string &authHash, RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    auto request = new BaseRequest(HttpMethod::kGet, SubdomainType::kApi, RequestPriority::kNormal, "Passkeys", extraParams, callback);
+    request->setBearerToken(authHash);
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::passkeyAddOptions(const std::string &authHash, const std::string &currentPassword, RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    extraParams["current_password"] = currentPassword;
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "Passkeys/add_options", extraParams, callback);
+    request->setBearerToken(authHash);
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::addPasskey(const std::string &authHash, const std::string &credentialJson, const std::string &challengeId,
+                                                    const std::string &name, RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    extraParams["passkey_credential_json"] = credentialJson;
+    extraParams["passkey_challenge_id"] = challengeId;
+    extraParams["passkey_name"] = name;
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "Passkeys", extraParams, callback);
+    request->setBearerToken(authHash);
+    request->setNotResendable();
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::deletePasskey(const std::string &authHash, const std::string &passkeyId, RequestFinishedCallback callback)
+{
+    // The id goes into the path as it is, so anything but digits could address another endpoint
+    // ("../Session" is the session's own DELETE) or add query parameters.
+    if (passkeyId.empty() || passkeyId.find_first_not_of("0123456789") != std::string::npos)
+        return nullptr;
+    std::map<std::string, std::string> extraParams;
+    auto request = new BaseRequest(HttpMethod::kDelete, SubdomainType::kApi, RequestPriority::kNormal, "Passkeys/" + passkeyId, extraParams, callback);
+    request->setBearerToken(authHash);
+    return request;
+}
+
+BaseRequest *serverapi_requests_factory::passkeyReauth(const std::string &authHash, const std::string &credentialJson, const std::string &challengeId,
+                                                       RequestFinishedCallback callback)
+{
+    std::map<std::string, std::string> extraParams;
+    extraParams["passkey_credential_json"] = credentialJson;
+    extraParams["passkey_challenge_id"] = challengeId;
+    auto request = new BaseRequest(HttpMethod::kPost, SubdomainType::kApi, RequestPriority::kNormal, "Passkeys/reauth", extraParams, callback);
+    request->setBearerToken(authHash);
+    request->setNotResendable();
     return request;
 }
 

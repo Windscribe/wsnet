@@ -65,6 +65,9 @@ public:
     void setAmneziawgConfigId(const std::string &amneziawgConfigId);
     std::string amneziawgConfigId() const;
 
+    void setResidentialData(const std::string &residentialData);
+    std::string residentialData() const;
+
     void setSessionTokens(const std::map<std::string, std::pair<std::string, std::int64_t>> &sessionTokens);
     std::map<std::string, std::pair<std::string, std::int64_t>> sessionTokens() const;
 
@@ -90,6 +93,7 @@ private:
     std::string notifications_;
     std::string amneziawgUnblockParams_;
     std::string amneziawgConfigId_;
+    std::string residentialData_;
     std::map<std::string, std::pair<std::string, std::int64_t>> sessionTokens_;
 
     mutable std::mutex mutex_;

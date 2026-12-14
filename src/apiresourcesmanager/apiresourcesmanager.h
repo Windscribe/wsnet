@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WSNetApiResourcesManager.h"
+#include <atomic>
 #include <boost/asio.hpp>
 #include <functional>
 #include <map>
@@ -27,7 +28,8 @@ enum class RequestType {
     kStaticIps,
     kNotifications,
     kCheckUpdate,
-    kAmneziawgUnblockParams
+    kAmneziawgUnblockParams,
+    kResidentialData
 };
 
 class ApiResourcesManager : public WSNetApiResourcesManager
@@ -84,10 +86,23 @@ public:
     std::string authTokenResult() const override;
     std::string amneziawgUnblockParams() const override;
     std::string amneziawgConfigId() const override;
+    bool isResidentialDataAvailable() const override;
+    std::string residentialData() const override;
 
     void setUpdateIntervals(int sessionInDisconnectedStateMs, int sessionInConnectedStateMs,
                             int locationsMs, int staticIpsMs, int serverConfigsAndCredentialsMs,
                             int portMapMs, int notificationsMs, int checkUpdateMs, int amneziawgUnblockParamsMs) override;
+
+    void loginWithPasskey(const std::string &credentialJson, const std::string &challengeId, const std::string &secureToken,
+                          const std::string &captchaSolution = std::string(),
+                          const std::vector<float> &captchaTrailX = std::vector<float>(),
+                          const std::vector<float> &captchaTrailY = std::vector<float>()) override;
+    void signupWithPasskey(const std::string &credentialJson, const std::string &challengeId, const std::string &referringUsername,
+                           const std::string &email, const std::string &voucherCode,
+                           const std::string &secureToken,
+                           const std::string &captchaSolution = std::string(),
+                           const std::vector<float> &captchaTrailX = std::vector<float>(),
+                           const std::vector<float> &captchaTrailY = std::vector<float>()) override;
 
 private:
     mutable std::mutex mutex_;
@@ -212,6 +227,7 @@ private:
     std::shared_ptr<boost::asio::steady_timer> authTokenRetryTimer_;
 
     bool isLoginOkEmitted_ = false;
+    std::atomic<bool> isResidentialDataAvailable_{false};
 
     bool isFetchingServerCredentials_ = false;
     bool isOpenVpnCredentialsReceived_;
@@ -268,6 +284,7 @@ private:
     void fetchNotifications(const std::string &authHash);
     void fetchCheckUpdate();
     void fetchAmneziawgUnblockParams(const std::string &authHash);
+    void fetchResidentialData(const std::string &authHash);
 
     void updateSessionStatus();
 
@@ -283,6 +300,7 @@ private:
                         const std::string &username, const std::string &password, const std::string &referringUsername,
                         const std::string &email, const std::string &voucherCode, const std::string &secureToken,
                         const std::string &captchaSolution, const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY);
+    void onPasskeyLoginOrSignupAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
     void onSessionAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
     void onInventoryLocationsAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
     void onInventoryServersAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
@@ -294,6 +312,7 @@ private:
     void onNotificationsAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
     void onCheckUpdateAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
     void onAmneziawgUnblockParamsAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
+    void onResidentialDataAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
     void onDeleteSessionAnswer(wsnet::ServerApiRetCode serverApiRetCode, const std::string &jsonData);
 
     bool isTimeoutForRequest(RequestType requestType, int timeout);

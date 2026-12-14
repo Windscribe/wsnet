@@ -37,9 +37,13 @@ std::shared_ptr<WSNetHttpRequest> serverapi_utils::createHttpRequest(WSNetHttpNe
         httpRequest->setExtraTLSPadding(true);
     }
 
-    const std::string token = static_cast<BridgeAPIRequest *>(request)->sessionToken();
+    const auto *bridgeRequest = static_cast<BridgeAPIRequest *>(request);
+    const std::string token = bridgeRequest->sessionToken();
     if (!token.empty()) {
         httpRequest->setSessionToken(token);
+    }
+    for (const auto &header : bridgeRequest->httpHeaders()) {
+        httpRequest->addHttpHeader(header);
     }
 
     return httpRequest;

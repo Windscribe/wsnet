@@ -1,12 +1,12 @@
 #include "tunneltest.h"
-#include "WSNetBridgeAPI.h"
+#include "api/bridgeapi/bridgeapi.h"
 #include "WSNetDnsResolver.h"
 #include "utils/cancelablecallback.h"
 
 namespace wsnet {
 
 TunnelTest::TunnelTest(boost::asio::io_context &io_context, WSNetDnsResolver *dnsResolver,
-                       WSNetBridgeAPI *bridgeAPI, WSNetHttpNetworkManager *httpNetworkManager) :
+                       BridgeAPI *bridgeAPI, WSNetHttpNetworkManager *httpNetworkManager) :
     io_context_(io_context),
     dnsResolver_(dnsResolver),
     exitIpProbe_(httpNetworkManager),
@@ -24,10 +24,11 @@ TunnelTest::TunnelTest(boost::asio::io_context &io_context, WSNetDnsResolver *dn
                       boost::asio::post(*io, [callback, result] { callback(result); });
                   });
           },
-          [bridgeAPI](RequestFinishedCallback callback) {
+          [bridgeAPI](RequestFinishedCallback callback, std::function<void()> sentCallback) {
+              // BridgeAPI runs both callbacks on io_context_, the thread the impl lives on.
               return bridgeAPI->checkIp([callback](ApiRetCode retCode, const std::string &data) {
                   callback->call(retCode, data);
-              });
+              }, std::move(sentCallback));
           })
 {
 }
@@ -36,6 +37,13 @@ std::shared_ptr<WSNetCancelableCallback> TunnelTest::start(bool isBridgeAllowed,
 {
     auto cancelableCallback = std::make_shared<CancelableCallback<WSNetTunnelTestCallback>>(callback);
     boost::asio::post(io_context_, [this, isBridgeAllowed, cancelableCallback] { impl_.run(cancelableCallback, isBridgeAllowed); });
+    return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> TunnelTest::startBridgeOnly(WSNetTunnelTestCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetTunnelTestCallback>>(callback);
+    boost::asio::post(io_context_, [this, cancelableCallback] { impl_.run(cancelableCallback, true, false); });
     return cancelableCallback;
 }
 

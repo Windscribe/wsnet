@@ -56,6 +56,7 @@ namespace serverapi_requests_factory
                                                                RequestFinishedCallback callback);
 
     BaseRequest *myIP(RequestFinishedCallback callback);
+    BaseRequest *ipLookup(const std::string &ip, RequestFinishedCallback callback);
 
     BaseRequest *mobileBillingPlans(const std::string &authHash, const std::string &mobilePlanType, const std::string &promo, int version, RequestFinishedCallback callback);
 
@@ -94,9 +95,32 @@ namespace serverapi_requests_factory
     BaseRequest *authTokenSignup(const std::string &username, bool useAsciiCaptcha, RequestFinishedCallback callback);
     BaseRequest *passwordRecovery(const std::string &email, RequestFinishedCallback callback);
     BaseRequest *amneziawgUnblockParams(const std::string &authHash, const std::string &amneziawgVersion, WSNetAdvancedParameters *advancedParameters, RequestFinishedCallback callback);
+    BaseRequest *managedHydraProfile(const std::string &authHash, int datacenterId, RequestFinishedCallback callback);
+    BaseRequest *residentialData(const std::string &authHash, RequestFinishedCallback callback);
 
     BaseRequest *generateRandomUsername(RequestFinishedCallback callback);
     BaseRequest *generateRandomPassword(RequestFinishedCallback callback);
+
+    BaseRequest *passkeyLoginOptions(RequestFinishedCallback callback);
+    BaseRequest *passkeyRegisterOptions(const std::string &username, RequestFinishedCallback callback);
+    BaseRequest *loginWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                  const std::string &sessionTypeId, const std::string &secureToken, const std::string &captchaSolution,
+                                  const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY, RequestFinishedCallback callback);
+    BaseRequest *signupWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                   const std::string &referringUsername, const std::string &email,
+                                   const std::string &sessionTypeId, const std::string &voucherCode,
+                                   const std::string &secureToken, const std::string &captchaSolution,
+                                   const std::vector<float> &captchaTrailX, const std::vector<float> &captchaTrailY,
+                                   const std::string &attestationToken, const std::string &installer,
+                                   RequestFinishedCallback callback);
+    BaseRequest *passkeys(const std::string &authHash, RequestFinishedCallback callback);
+    BaseRequest *passkeyAddOptions(const std::string &authHash, const std::string &currentPassword, RequestFinishedCallback callback);
+    BaseRequest *addPasskey(const std::string &authHash, const std::string &credentialJson, const std::string &challengeId,
+                            const std::string &name, RequestFinishedCallback callback);
+    // Returns nullptr unless passkeyId is decimal digits only: it becomes a path component, and nothing else is a passkey id.
+    BaseRequest *deletePasskey(const std::string &authHash, const std::string &passkeyId, RequestFinishedCallback callback);
+    BaseRequest *passkeyReauth(const std::string &authHash, const std::string &credentialJson, const std::string &challengeId,
+                               RequestFinishedCallback callback);
 }
 
 } // namespace wsnet

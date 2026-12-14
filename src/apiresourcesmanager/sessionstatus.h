@@ -39,6 +39,7 @@ public:
     std::int32_t status() const;
     std::int64_t trafficUsed() const;
     std::int64_t trafficMax() const;
+    bool hasResidentialData() const;
 
     std::string authHash() const;
     SessionErrorCode errorCode() const;
@@ -60,6 +61,7 @@ private:
     std::string lastResetDate_;
     std::int64_t trafficUsed_;
     std::int64_t trafficMax_;
+    bool hasResidentialData_ = false;
     std::string username_;
     std::string userId_;
     std::string email_;

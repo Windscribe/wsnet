@@ -30,6 +30,8 @@ struct ServerGroup
     int id = 0;
     std::string city;
     std::string nick;
+    // The datacenter's airport code, which is also the default tag a node routes a Double Hop second hop through.
+    std::string iata;
     bool premiumOnly = false;
     int status = 1;     // 0 -> DC is deprecated and will not show up in the v2 API
                         // 1 -> all good

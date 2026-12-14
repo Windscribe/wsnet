@@ -1,6 +1,9 @@
 #include "bridgeapi_impl.h"
 
+#include <algorithm>
+
 #include "bridgeapi_utils.h"
+#include "bridgeredirectrequest.h"
 #include "bridgeapi_requestsfactory.h"
 #include "bridgetokenrequest.h"
 #include "settings.h"
@@ -27,15 +30,16 @@ BridgeAPI_impl::~BridgeAPI_impl()
         it.second.asyncCallback_->cancel();
     }
 
-    // Clean up any queued pinIp request
-    if (queuedPinIpRequest_) {
-        queuedPinIpRequest_->setRetCode(ApiRetCode::kNoToken);
-        queuedPinIpRequest_->callCallback();
-        queuedPinIpRequest_.reset();
+    // A waiting pin is told there will be no token. The rest are dropped without a callback, like the in-flight
+    // requests above: the io_context is stopped by now, and their callers (the tunnel test, app objects) may be
+    // destroyed before this object, so a callback would land in freed memory.
+    auto requests = std::move(queuedRequests_);
+    queuedRequests_.clear();
+    for (auto &entry : requests) {
+        if (entry.kind == QueuedKind::kPin) {
+            setErrorCodeAndEmitRequestFinished(entry.request.get(), ApiRetCode::kNoToken);
+        }
     }
-    // Dropped without a callback, like the in-flight requests above: the io_context is stopped by
-    // now and the waiter (TunnelTest) is destroyed before this object, so a callback would land in freed memory.
-    queuedCheckIpRequests_.clear();
 }
 
 void BridgeAPI_impl::setConnectedState(bool isConnected)
@@ -52,10 +56,7 @@ void BridgeAPI_impl::setConnectedState(bool isConnected)
             if (apiAvailableCallback_) {
                 apiAvailableCallback_(false);
             }
-            if (queuedPinIpRequest_) {
-                completeRequestAsNoop(std::move(queuedPinIpRequest_));
-                queuedPinIpRequest_.reset();
-            }
+            completeQueuedRequestsAsNoop();
             isConnected_ = isConnected;
             return;
         }
@@ -89,14 +90,16 @@ void BridgeAPI_impl::setConnectedState(bool isConnected)
         clearSessionTokenIfNodeless();
         isFetchingToken_ = false;
 
-        // Clear any queued pinIp request since we're disconnected
-        if (queuedPinIpRequest_) {
-            g_logger->info("Clearing queued pinIp request due to disconnection");
-            queuedPinIpRequest_->setRetCode(ApiRetCode::kNoNetworkConnection);
-            queuedPinIpRequest_->callCallback();
-            queuedPinIpRequest_.reset();
+        // What was meant for this tunnel is no use to the next one: the node keeps the pin and the redirects per
+        // connection. A delayed pump still pending is disowned, and an answer still on its way is ignored by its
+        // generation.
+        if (!queuedRequests_.empty()) {
+            g_logger->info("Clearing {} queued BridgeAPI request(s) due to disconnection", queuedRequests_.size());
         }
-        failQueuedCheckIpRequests(ApiRetCode::kNoNetworkConnection);
+        failQueuedRequests(ApiRetCode::kNoNetworkConnection);
+        ++pumpGeneration_;
+        isPumpScheduled_ = false;
+        inFlightId_.reset();
 
         // Notify that the API is no longer available
         if (apiAvailableCallback_) {
@@ -113,10 +116,20 @@ void BridgeAPI_impl::setIgnoreSslErrors(bool bIgnore)
     g_logger->info("BridgeAPI_impl::setIgnoreSslErrors, {}", bIgnore);
 }
 
-// execute request if the failover detected or queue
 void BridgeAPI_impl::executeRequest(std::unique_ptr<BaseRequest> request)
 {
-    // if request already canceled do nothing
+    if (request->isCanceled()) {
+        return;
+    }
+    if (!isConnected_) {
+        setErrorCodeAndEmitRequestFinished(request.get(), ApiRetCode::kNoNetworkConnection);
+        return;
+    }
+    enqueue(std::move(request), QueuedKind::kOther);
+}
+
+void BridgeAPI_impl::send(std::unique_ptr<BaseRequest> request, QueuedKind kind)
+{
     if (request->isCanceled()) {
         return;
     }
@@ -142,10 +155,10 @@ void BridgeAPI_impl::executeRequest(std::unique_ptr<BaseRequest> request)
     applySessionToken(request);
 
     // in the connected mode always use the primary domain
-    executeRequestImpl(std::move(request));
+    executeRequestImpl(std::move(request), kind);
 }
 
-void BridgeAPI_impl::executeRequestImpl(std::unique_ptr<BaseRequest> request)
+void BridgeAPI_impl::executeRequestImpl(std::unique_ptr<BaseRequest> request, std::optional<QueuedKind> kind)
 {
     using namespace std::placeholders;
 
@@ -153,9 +166,17 @@ void BridgeAPI_impl::executeRequestImpl(std::unique_ptr<BaseRequest> request)
     auto httpRequest = serverapi_utils::createHttpRequest(httpNetworkManager_, Settings::instance().bridgeApiAddress(), request.get(), bIgnoreSslErrors_, advancedParameters_->isAPIExtraTLSPadding());
     httpRequest->setIsDebugLogCurlError(true);
     std::uint64_t requestId = curUniqueId_++;
+    // Every request but the token's counts against the node's rate limit, and comes from the queue.
+    if (kind) {
+        lastRequestSentAt_ = now();
+        inFlightId_ = requestId;
+        if (auto *bridgeRequest = dynamic_cast<BridgeAPIRequest *>(request.get())) {
+            bridgeRequest->notifySent();
+        }
+    }
     auto asyncCallback_ = httpNetworkManager_->executeRequestEx(httpRequest, requestId, std::bind(&BridgeAPI_impl::onHttpNetworkRequestFinished, this, _1, _2, _3, _4),
                                                                 std::bind(&BridgeAPI_impl::onHttpNetworkRequestProgressCallback, this, _1, _2, _3));
-    HttpRequestInfo hti { std::move(request), asyncCallback_, connectionGeneration_ };
+    HttpRequestInfo hti { std::move(request), asyncCallback_, connectionGeneration_, kind };
     activeHttpRequests_[requestId] = std::move(hti);
 }
 
@@ -165,8 +186,11 @@ void BridgeAPI_impl::completeRequestAsNoop(std::unique_ptr<BaseRequest> request)
         return;
     }
 
-    g_logger->info("BridgeAPI request '{}' no-op because token requests are suppressed", request->name());
-    request->setRetCode(ApiRetCode::kSuccess);
+    // The redirect requests' callers record what the node routes from the answer, so a success the node never gave
+    // would mislead them.
+    const bool isRedirectRequest = dynamic_cast<BridgeRedirectRequest *>(request.get()) != nullptr;
+    g_logger->info("BridgeAPI request '{}' not sent because token requests are suppressed", request->name());
+    request->setRetCode(isRedirectRequest ? ApiRetCode::kNotSent : ApiRetCode::kSuccess);
     request->callCallback();
 }
 
@@ -187,7 +211,7 @@ void BridgeAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
     assert(it != activeHttpRequests_.end());
 
     if (it->second.request->isCanceled()) {
-        activeHttpRequests_.erase(it);
+        eraseActiveRequest(it);
         return;
     }
 
@@ -197,7 +221,7 @@ void BridgeAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
     if (it->second.generation != connectionGeneration_) {
         g_logger->info("BridgeAPI request '{}' finished on a previous connection, ignoring result", it->second.request->name());
         setErrorCodeAndEmitRequestFinished(it->second.request.get(), ApiRetCode::kNoNetworkConnection);
-        activeHttpRequests_.erase(it);
+        eraseActiveRequest(it);
         return;
     }
 
@@ -212,7 +236,11 @@ void BridgeAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
     auto tokenRequest = dynamic_cast<BridgeTokenRequest*>(it->second.request.get());
     bool isTokenRequest = (tokenRequest != nullptr);
 
-    if (error->isSuccess() && httpResponseCode == 200) {
+    // The redirect endpoints answer 200 or 204, with no body; for them any 2xx is a success. The IP and token requests
+    // keep needing a 200.
+    const bool isRedirectRequest = dynamic_cast<BridgeRedirectRequest *>(it->second.request.get()) != nullptr;
+    const bool isHttpSuccess = httpResponseCode == 200 || (isRedirectRequest && httpResponseCode >= 200 && httpResponseCode < 300);
+    if (error->isSuccess() && isHttpSuccess) {
         if (advancedParameters_->isLogApiResponce()) {
             g_logger->info("API request {} finished", it->second.request->name());
             g_logger->info("{}", data);
@@ -230,17 +258,11 @@ void BridgeAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
                     apiAvailableCallback_(true);
                 }
 
-                // Execute any queued pinIp request now that we have a token
-                if (queuedPinIpRequest_) {
-                    g_logger->info("Executing queued pinIp request with fresh token");
-                    executeRequest(std::move(queuedPinIpRequest_));
-                    queuedPinIpRequest_.reset();
-                }
-                runQueuedCheckIpRequests();
+                pumpRequests();
             } else {
                 it->second.request->callCallback();
             }
-            activeHttpRequests_.erase(it);
+            eraseActiveRequest(it);
             return;
         }
     }
@@ -264,16 +286,22 @@ void BridgeAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
         // asks for a fresh token instead of presenting the one the node rejected -- is the attempt
         // most likely to get one. Failing the pin here would throw it away a moment before that
         // lands. The retry cleared the token, so a second failure takes the branch above and ends it.
-        if (!isRetrying && queuedPinIpRequest_) {
-            g_logger->info("Clearing queued pinIp request due to token fetch failure");
-            queuedPinIpRequest_->setRetCode(ApiRetCode::kNoToken);
-            queuedPinIpRequest_->callCallback();
-            queuedPinIpRequest_.reset();
-        }
         if (!isRetrying) {
-            failQueuedCheckIpRequests(ApiRetCode::kNoToken);
+            if (!queuedRequests_.empty()) {
+                g_logger->info("Clearing {} queued BridgeAPI request(s) due to token fetch failure", queuedRequests_.size());
+            }
+            failQueuedRequests(ApiRetCode::kNoToken);
         }
     } else {
+        // The node rate-limits every request but the token's, and the spacing kept here cannot see requests from
+        // before a restart. One it turned away goes again after the interval, ahead of any of its kind queued later.
+        auto *bridgeRequest = dynamic_cast<BridgeAPIRequest *>(it->second.request.get());
+        if (bridgeRequest && it->second.kind && error->isSuccess() && httpResponseCode == 429 && bridgeRequest->attempts() < kMaxAttempts) {
+            g_logger->info("BridgeAPI request '{}' was rate-limited by the node, sending it again", bridgeRequest->name());
+            enqueue(std::move(it->second.request), *it->second.kind, true);
+            eraseActiveRequest(it);
+            return;
+        }
         g_logger->info("API request {} failed with error = {} (HTTP response code: {}) in {} ms", it->second.request->name(), error->toString(), httpResponseCode, elapsedMs);
         // A transport failure never reached the node, so it says nothing about what the node would
         // answer; callers retry it, unlike an answer the node actually gave.
@@ -283,7 +311,7 @@ void BridgeAPI_impl::onHttpNetworkRequestFinished(std::uint64_t requestId, std::
         }
         setErrorCodeAndEmitRequestFinished(it->second.request.get(), retCode);
     }
-    activeHttpRequests_.erase(it);
+    eraseActiveRequest(it);
 }
 
 void BridgeAPI_impl::onHttpNetworkRequestProgressCallback(std::uint64_t requestId, std::uint64_t bytesReceived, std::uint64_t bytesTotal)
@@ -292,7 +320,17 @@ void BridgeAPI_impl::onHttpNetworkRequestProgressCallback(std::uint64_t requestI
     assert(it != activeHttpRequests_.end());
     if (it->second.request->isCanceled()) {
         it->second.asyncCallback_->cancel();
-        activeHttpRequests_.erase(it);
+        eraseActiveRequest(it);
+    }
+}
+
+void BridgeAPI_impl::eraseActiveRequest(std::map<std::uint64_t, HttpRequestInfo>::iterator it)
+{
+    const bool wasInFlight = inFlightId_ && *inFlightId_ == it->first;
+    activeHttpRequests_.erase(it);
+    if (wasInFlight) {
+        inFlightId_.reset();
+        pumpRequests();
     }
 }
 
@@ -314,47 +352,166 @@ void BridgeAPI_impl::setApiAvailableCallback(WSNetApiAvailableCallback callback)
 
 void BridgeAPI_impl::pinIp(std::unique_ptr<BaseRequest> request)
 {
-    // Store the request to be executed when session token is available
-    queuedPinIpRequest_ = std::move(request);
-
-    // If we are connected, and not currently fetching a new token, execute immediately
-    if (isConnected_ && !isFetchingToken_) {
-        executeRequest(std::move(queuedPinIpRequest_));
-        queuedPinIpRequest_.reset();
+    if (request->isCanceled()) {
+        return;
     }
-
-    // Otherwise, the request will be executed when the token fetch completes, or cancelled if the token request fails
+    enqueue(std::move(request), QueuedKind::kPin);
 }
 
 void BridgeAPI_impl::checkIp(std::unique_ptr<BaseRequest> request)
 {
-    // On reconnect the cached token is current while its refresh is in flight, and the node rejects
-    // it until the refresh lands.
-    if (isConnected_ && isFetchingToken_) {
-        queuedCheckIpRequests_.emplace_back(std::move(request), std::chrono::steady_clock::now());
+    if (request->isCanceled()) {
         return;
     }
-    executeRequest(std::move(request));
+    // On reconnect the cached token is current while its refresh is in flight, and the node rejects it until the
+    // refresh lands, so the check waits in the queue. Without a connection there is nothing to wait for.
+    if (!isConnected_) {
+        setErrorCodeAndEmitRequestFinished(request.get(), ApiRetCode::kNoNetworkConnection);
+        return;
+    }
+    enqueue(std::move(request), QueuedKind::kCheckIp);
 }
 
-void BridgeAPI_impl::runQueuedCheckIpRequests()
+void BridgeAPI_impl::redirect(std::unique_ptr<BaseRequest> request)
 {
-    auto requests = std::move(queuedCheckIpRequests_);
-    queuedCheckIpRequests_.clear();
-    for (auto &[request, queuedAt] : requests) {
-        // Split out so the logs show how much of a slow checkIp was the token, not the node.
-        g_logger->info("BridgeAPI checkIp waited {} ms for the token refresh", utils::since(queuedAt).count());
-        executeRequest(std::move(request));
+    if (request->isCanceled()) {
+        return;
+    }
+    auto *redirectRequest = dynamic_cast<BridgeRedirectRequest *>(request.get());
+    if (redirectRequest && !redirectRequest->isValid()) {
+        g_logger->info("BridgeAPI request '{}' not sent: no redirects given, or domains and tags of different lengths", request->name());
+        setErrorCodeAndEmitRequestFinished(request.get(), ApiRetCode::kBridgeApiError);
+        return;
+    }
+    enqueue(std::move(request), QueuedKind::kRedirect);
+}
+
+void BridgeAPI_impl::setScheduler(Scheduler scheduler, Clock clock)
+{
+    scheduler_ = std::move(scheduler);
+    clock_ = std::move(clock);
+}
+
+std::chrono::steady_clock::time_point BridgeAPI_impl::now() const
+{
+    return clock_ ? clock_() : std::chrono::steady_clock::now();
+}
+
+bool BridgeAPI_impl::isLatestOnly(const BaseRequest *request, QueuedKind kind)
+{
+    if (kind == QueuedKind::kPin) {
+        return true;
+    }
+    auto *redirectRequest = dynamic_cast<const BridgeRedirectRequest *>(request);
+    return kind == QueuedKind::kRedirect && redirectRequest && redirectRequest->isMapChange();
+}
+
+void BridgeAPI_impl::enqueue(std::unique_ptr<BaseRequest> request, QueuedKind kind, bool atFront)
+{
+    if (isLatestOnly(request.get(), kind)) {
+        auto isReplaceable = [kind](const QueuedRequest &queued) { return queued.kind == kind && isLatestOnly(queued.request.get(), queued.kind); };
+        if (atFront) {
+            // Turned away by the node while a newer one was waiting: the newer one is what goes.
+            if (std::any_of(queuedRequests_.begin(), queuedRequests_.end(), isReplaceable)) {
+                g_logger->info("BridgeAPI request '{}' not sent again: a newer one replaces it", request->name());
+                setErrorCodeAndEmitRequestFinished(request.get(), ApiRetCode::kNotSent);
+                return;
+            }
+        } else {
+            std::vector<std::unique_ptr<BaseRequest>> replaced;
+            for (auto it = queuedRequests_.begin(); it != queuedRequests_.end();) {
+                if (isReplaceable(*it)) {
+                    replaced.push_back(std::move(it->request));
+                    it = queuedRequests_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto &old : replaced) {
+                g_logger->info("BridgeAPI request '{}' not sent: a newer one replaces it", old->name());
+                setErrorCodeAndEmitRequestFinished(old.get(), ApiRetCode::kNotSent);
+            }
+        }
+    }
+
+    QueuedRequest entry{std::move(request), kind, std::chrono::steady_clock::now()};
+    if (atFront) {
+        queuedRequests_.push_front(std::move(entry));
+    } else {
+        queuedRequests_.push_back(std::move(entry));
+    }
+    pumpRequests();
+}
+
+std::deque<BridgeAPI_impl::QueuedRequest>::iterator BridgeAPI_impl::nextQueuedRequest()
+{
+    // The first of the most urgent kind, so each kind keeps its order.
+    return std::min_element(queuedRequests_.begin(), queuedRequests_.end(),
+                            [](const QueuedRequest &a, const QueuedRequest &b) { return a.kind < b.kind; });
+}
+
+void BridgeAPI_impl::pumpRequests()
+{
+    for (;;) {
+        queuedRequests_.erase(std::remove_if(queuedRequests_.begin(), queuedRequests_.end(),
+                                             [](const QueuedRequest &queued) { return queued.request->isCanceled(); }),
+                              queuedRequests_.end());
+        // A request waits for the connection and its token, whose answer pumps again, and for the one before it to be
+        // answered.
+        if (queuedRequests_.empty() || isPumpScheduled_ || inFlightId_ || !isConnected_ || isFetchingToken_) {
+            return;
+        }
+
+        // One that will complete without being sent (offline, no token, suppressed) has nothing to keep its distance
+        // from.
+        const bool willBeSent = connectState_->isOnline() && !isTokenRequestSuppressed() && sessionToken().has_value();
+        if (willBeSent && scheduler_ && lastRequestSentAt_) {
+            const auto wait = std::chrono::ceil<std::chrono::milliseconds>(*lastRequestSentAt_ + kMinRequestInterval - now());
+            if (wait.count() > 0) {
+                isPumpScheduled_ = true;
+                std::weak_ptr<char> alive = lifetime_;
+                const std::uint64_t generation = pumpGeneration_;
+                scheduler_(wait, [this, alive, generation] {
+                    if (alive.expired() || generation != pumpGeneration_) {
+                        return;
+                    }
+                    isPumpScheduled_ = false;
+                    pumpRequests();
+                });
+                return;
+            }
+        }
+
+        auto it = nextQueuedRequest();
+        QueuedRequest entry = std::move(*it);
+        queuedRequests_.erase(it);
+        if (auto *bridgeRequest = dynamic_cast<BridgeAPIRequest *>(entry.request.get())) {
+            bridgeRequest->addAttempt();
+        }
+        if (entry.kind == QueuedKind::kCheckIp) {
+            // Split out so the logs show how much of a slow checkIp was the token and the rate limit, not the node.
+            g_logger->info("BridgeAPI checkIp waited {} ms for the token and its turn", utils::since(entry.queuedAt).count());
+        }
+        // Sent, it is in flight and the next waits; completed without being sent, the next may go at once.
+        send(std::move(entry.request), entry.kind);
     }
 }
 
-void BridgeAPI_impl::failQueuedCheckIpRequests(ApiRetCode retCode)
+void BridgeAPI_impl::failQueuedRequests(ApiRetCode retCode)
 {
-    auto requests = std::move(queuedCheckIpRequests_);
-    queuedCheckIpRequests_.clear();
+    auto requests = std::move(queuedRequests_);
+    queuedRequests_.clear();
     for (auto &entry : requests) {
-        entry.first->setRetCode(retCode);
-        entry.first->callCallback();
+        setErrorCodeAndEmitRequestFinished(entry.request.get(), retCode);
+    }
+}
+
+void BridgeAPI_impl::completeQueuedRequestsAsNoop()
+{
+    auto requests = std::move(queuedRequests_);
+    queuedRequests_.clear();
+    for (auto &entry : requests) {
+        completeRequestAsNoop(std::move(entry.request));
     }
 }
 

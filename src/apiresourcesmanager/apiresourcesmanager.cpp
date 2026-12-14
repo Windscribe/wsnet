@@ -23,6 +23,7 @@ ApiResourcesManager::ApiResourcesManager(boost::asio::io_context &io_context, WS
 {
     sessionStatus_.reset(SessionStatus::createFromJson(persistentSettings_.sessionStatus()));
     prevSessionStatus_.reset(SessionStatus::createFromJson(persistentSettings_.sessionStatus()));
+    isResidentialDataAvailable_ = sessionStatus_ && sessionStatus_->hasResidentialData();
 
     // Restore inventory v2 state from persistent settings.
     inventoryLocations_ = InventoryParser::parseLocations(persistentSettings_.invLocations());
@@ -221,6 +222,50 @@ void ApiResourcesManager::signupImpl(const std::string &username, const std::str
                           captchaSolution, captchaTrailX, captchaTrailY)));
 }
 
+void ApiResourcesManager::loginWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                           const std::string &secureToken,
+                                           const std::string &captchaSolution,
+                                           const std::vector<float> &captchaTrailX,
+                                           const std::vector<float> &captchaTrailY)
+{
+    std::lock_guard locker(mutex_);
+    loginRetryFailures_ = 0;
+    cancelPendingLoginRetry();
+
+    if (requestsInProgress_.find(RequestType::kSessionStatus) != requestsInProgress_.end()) {
+        g_logger->error("Incorrect use of API, ApiResourcesManager::loginWithPasskey called twice");
+        assert(false);
+    }
+
+    using namespace std::placeholders;
+    requestsInProgress_[RequestType::kSessionStatus] = serverAPI_->loginWithPasskey(
+        credentialJson, challengeId, secureToken, captchaSolution, captchaTrailX, captchaTrailY,
+        guarded(std::bind(&ApiResourcesManager::onPasskeyLoginOrSignupAnswer, this, _1, _2)));
+}
+
+void ApiResourcesManager::signupWithPasskey(const std::string &credentialJson, const std::string &challengeId,
+                                            const std::string &referringUsername, const std::string &email,
+                                            const std::string &voucherCode, const std::string &secureToken,
+                                            const std::string &captchaSolution,
+                                            const std::vector<float> &captchaTrailX,
+                                            const std::vector<float> &captchaTrailY)
+{
+    std::lock_guard locker(mutex_);
+    loginRetryFailures_ = 0;
+    cancelPendingLoginRetry();
+
+    if (requestsInProgress_.find(RequestType::kSessionStatus) != requestsInProgress_.end()) {
+        g_logger->error("Incorrect use of API, ApiResourcesManager::signupWithPasskey called twice");
+        assert(false);
+    }
+
+    using namespace std::placeholders;
+    requestsInProgress_[RequestType::kSessionStatus] = serverAPI_->signupWithPasskey(
+        credentialJson, challengeId, referringUsername, email, voucherCode, secureToken,
+        captchaSolution, captchaTrailX, captchaTrailY, std::string(), std::string(),
+        guarded(std::bind(&ApiResourcesManager::onPasskeyLoginOrSignupAnswer, this, _1, _2)));
+}
+
 void ApiResourcesManager::logout()
 {
     std::lock_guard locker(mutex_);
@@ -321,6 +366,12 @@ std::string ApiResourcesManager::serverConfigs() const   { return persistentSett
 std::string ApiResourcesManager::notifications() const   { return persistentSettings_.notifications(); }
 std::string ApiResourcesManager::amneziawgUnblockParams() const { return persistentSettings_.amneziawgUnblockParams(); }
 std::string ApiResourcesManager::amneziawgConfigId() const { return persistentSettings_.amneziawgConfigId(); }
+bool ApiResourcesManager::isResidentialDataAvailable() const { return isResidentialDataAvailable_; }
+
+std::string ApiResourcesManager::residentialData() const
+{
+    return isResidentialDataAvailable_ ? persistentSettings_.residentialData() : std::string();
+}
 
 std::shared_ptr<WSNetServerLocations> ApiResourcesManager::serverLocations() const
 {
@@ -562,6 +613,11 @@ void ApiResourcesManager::fetchAll()
     // AmneziaWG unblock params every 24h.
     if (isTimeoutForRequest(RequestType::kAmneziawgUnblockParams, amneziawgUnblockParamsMs_))
         fetchAmneziawgUnblockParams(persistentSettings_.authHash());
+
+    // Residential data every 24h, only from an API that sells it and only for Pro accounts.
+    if (isResidentialDataAvailable_ && sessionStatus_ && sessionStatus_->isPremium() &&
+        isTimeoutForRequest(RequestType::kResidentialData, locationsMs_))
+        fetchResidentialData(persistentSettings_.authHash());
 }
 
 bool ApiResourcesManager::fetchSession(const std::string &authHash)
@@ -695,6 +751,16 @@ void ApiResourcesManager::fetchAmneziawgUnblockParams(const std::string &authHas
         authHash, guarded(std::bind(&ApiResourcesManager::onAmneziawgUnblockParamsAnswer, this, _1, _2)));
 }
 
+void ApiResourcesManager::fetchResidentialData(const std::string &authHash)
+{
+    if (requestsInProgress_.find(RequestType::kResidentialData) != requestsInProgress_.end())
+        return;
+
+    using namespace std::placeholders;
+    requestsInProgress_[RequestType::kResidentialData] = serverAPI_->residentialData(
+        authHash, guarded(std::bind(&ApiResourcesManager::onResidentialDataAnswer, this, _1, _2)));
+}
+
 // ---------------------------------------------------------------------------
 // Session status change handling
 // ---------------------------------------------------------------------------
@@ -750,6 +816,7 @@ void ApiResourcesManager::updateSessionStatus()
             fetchServerCredentialsOpenVpn(persistentSettings_.authHash());
             fetchServerCredentialsIkev2(persistentSettings_.authHash());
             fetchNotifications(persistentSettings_.authHash());
+            lastUpdateTimeMs_.erase(RequestType::kResidentialData);
         }
 
         if (prevSessionStatus_->status() == 2 && sessionStatus_->status() == 1) {
@@ -760,6 +827,13 @@ void ApiResourcesManager::updateSessionStatus()
         g_logger->info("update session status (changed since last call)");
         fetchInventoryServers();
         sessionStatus_->debugLog();
+    }
+
+    // Never turned off by a later session: the API leaves res_data out when it fails to read the balance.
+    if (sessionStatus_->hasResidentialData() && !isResidentialDataAvailable_) {
+        isResidentialDataAvailable_ = true;
+        if (isLoginOkEmitted_)
+            callback_->call(ApiResourcesManagerNotification::kResidentialDataUpdated, LoginResult::kSuccess, std::string());
     }
 
     prevSessionStatus_ = std::make_unique<SessionStatus>(sessionStatus_.get());
@@ -872,6 +946,22 @@ void ApiResourcesManager::onSignupAnswer(ServerApiRetCode serverApiRetCode, cons
         });
     } else {
         loginRetryFailures_ = 0;
+        handleLoginOrSessionAnswer(serverApiRetCode, jsonData);
+    }
+}
+
+void ApiResourcesManager::onPasskeyLoginOrSignupAnswer(ServerApiRetCode serverApiRetCode, const std::string &jsonData)
+{
+    requestsInProgress_.erase(RequestType::kSessionStatus);
+    loginRetryFailures_ = 0;
+
+    if (serverApiRetCode == ServerApiRetCode::kNetworkError) {
+        // Not sent again, unlike a password login or signup. The request may have reached the API with only its
+        // answer lost, and the API spends the challenge on the first request it gets: a resend would then be
+        // answered like an unknown passkey, and for a signup the account may already exist. The client is told
+        // the API could not be reached and starts over with new options.
+        callback_->call(ApiResourcesManagerNotification::kLoginFailed, LoginResult::kNoApiConnectivity, std::string());
+    } else {
         handleLoginOrSessionAnswer(serverApiRetCode, jsonData);
     }
 }
@@ -1082,6 +1172,18 @@ void ApiResourcesManager::onAmneziawgUnblockParamsAnswer(ServerApiRetCode server
     requestsInProgress_.erase(RequestType::kAmneziawgUnblockParams);
 }
 
+void ApiResourcesManager::onResidentialDataAnswer(ServerApiRetCode serverApiRetCode, const std::string &jsonData)
+{
+    requestsInProgress_.erase(RequestType::kResidentialData);
+
+    if (serverApiRetCode == ServerApiRetCode::kSuccess) {
+        persistentSettings_.setResidentialData(jsonData);
+        if (isLoginOkEmitted_)
+            callback_->call(ApiResourcesManagerNotification::kResidentialDataUpdated, LoginResult::kSuccess, std::string());
+    }
+    recordRequestResult(RequestType::kResidentialData, serverApiRetCode);
+}
+
 void ApiResourcesManager::onDeleteSessionAnswer(ServerApiRetCode serverApiRetCode,
                                                  const std::string &jsonData)
 {
@@ -1199,6 +1301,7 @@ void ApiResourcesManager::clearValues()
     }
     isFetchingServerCredentials_ = false;
     isLoginOkEmitted_            = false;
+    isResidentialDataAvailable_  = false;
     loginRetryFailures_          = 0;
     authTokenRetryFailures_      = 0;
     cancelPendingLoginRetry();
@@ -1225,6 +1328,7 @@ void ApiResourcesManager::clearValues()
     persistentSettings_.setNotifications(std::string());
     persistentSettings_.setAmneziawgUnblockParams(std::string());
     persistentSettings_.setAmneziawgConfigId(std::string());
+    persistentSettings_.setResidentialData(std::string());
     persistentSettings_.setSessionTokens({});
 }
 

@@ -16,6 +16,16 @@ BridgeAPI::BridgeAPI(boost::asio::io_context &io_context, WSNetHttpNetworkManage
     connectState_(connectState)
 {
     impl_ = std::make_unique<BridgeAPI_impl>(httpNetworkManager, persistentSettings_, advancedParameters, connectState);
+    // Requests to the node keep their distance from the previous one with a timer on this io_context. A timer still
+    // pending when the io_context stops is dropped with it; the impl also guards against outliving it.
+    impl_->setScheduler([this](std::chrono::milliseconds delay, std::function<void()> fn) {
+        auto timer = std::make_shared<boost::asio::steady_timer>(io_context_, delay);
+        timer->async_wait([timer, fn = std::move(fn)](const boost::system::error_code &ec) {
+            if (!ec) {
+                fn();
+            }
+        });
+    });
     subscriberId_ = connectState_->subscribeConnectedToVpnState(std::bind(&BridgeAPI::onVPNConnectStateChanged, this, std::placeholders::_1));
 }
 
@@ -82,10 +92,42 @@ std::shared_ptr<WSNetCancelableCallback> BridgeAPI::rotateIp(WSNetRequestFinishe
 
 std::shared_ptr<WSNetCancelableCallback> BridgeAPI::checkIp(WSNetRequestFinishedCallback callback)
 {
+    return checkIp(callback, nullptr);
+}
+
+std::shared_ptr<WSNetCancelableCallback> BridgeAPI::checkIp(WSNetRequestFinishedCallback callback, std::function<void()> sentCallback)
+{
     auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
     BaseRequest *request = bridgeapi_requests_factory::checkIp("", cancelableCallback);
+    static_cast<BridgeAPIRequest *>(request)->setSentCallback(std::move(sentCallback));
     boost::asio::post(io_context_, [this, request] { impl_->checkIp(std::unique_ptr<BaseRequest>(request)); });
     return cancelableCallback;
+}
+
+std::shared_ptr<WSNetCancelableCallback> BridgeAPI::setRedirects(const std::string &allTag, const std::vector<std::string> &domains,
+                                                                 const std::vector<std::string> &tags, WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    return postRedirectRequest(bridgeapi_requests_factory::setRedirects(allTag, domains, tags, cancelableCallback), cancelableCallback);
+}
+
+std::shared_ptr<WSNetCancelableCallback> BridgeAPI::clearRedirects(WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    return postRedirectRequest(bridgeapi_requests_factory::clearRedirects(cancelableCallback), cancelableCallback);
+}
+
+std::shared_ptr<WSNetCancelableCallback> BridgeAPI::redirectTags(WSNetRequestFinishedCallback callback)
+{
+    auto cancelableCallback = std::make_shared<CancelableCallback<WSNetRequestFinishedCallback>>(callback);
+    return postRedirectRequest(bridgeapi_requests_factory::redirectTags(cancelableCallback), cancelableCallback);
+}
+
+std::shared_ptr<WSNetCancelableCallback> BridgeAPI::postRedirectRequest(BaseRequest *request, std::shared_ptr<WSNetCancelableCallback> callback)
+{
+    // Session token is applied on the BridgeAPI io_context thread.
+    boost::asio::post(io_context_, [this, request] { impl_->redirect(std::unique_ptr<BaseRequest>(request)); });
+    return callback;
 }
 
 void BridgeAPI::onVPNConnectStateChanged(bool isConnected)
